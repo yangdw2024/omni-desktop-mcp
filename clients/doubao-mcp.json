@@ -1,0 +1,29 @@
+{
+  "_note": "Generic MCP client snippets. Replace nothing if you installed with `pip install omni-desktop-mcp` and your Python is on PATH; otherwise put the absolute path to your python.exe in `command`.",
+  "stdio_console_script": {
+    "mcpServers": {
+      "omni-desktop": {
+        "command": "omni-desktop-mcp",
+        "env": { "PYTHONIOENCODING": "utf-8" }
+      }
+    }
+  },
+  "stdio_python_module": {
+    "mcpServers": {
+      "omni-desktop": {
+        "command": "python",
+        "args": ["-m", "omni_desktop_mcp"],
+        "env": { "PYTHONIOENCODING": "utf-8" }
+      }
+    }
+  },
+  "streamable_http": {
+    "start_command": "omni-desktop-mcp --http --host 127.0.0.1 --port 8765",
+    "client_config": {
+      "mcpServers": {
+        "omni-desktop": { "transport": "streamable-http", "url": "http://127.0.0.1:8765/mcp" }
+      }
+    },
+    "warning": "The HTTP server has no authentication. Keep it bound to 127.0.0.1; anything that can reach the port can control your desktop."
+  }
+}

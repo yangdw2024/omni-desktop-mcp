@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "omni-desktop-mcp"
+version = "0.1.0"
+description = "Desktop automation MCP server: compact UIA tree diffs, native Windows OCR (Chinese + English), background-first input delivery, and safety guardrails. Windows is the supported platform; macOS and Linux backends are experimental stubs."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "yangdw2024" }]
+keywords = ["mcp", "model-context-protocol", "computer-use", "desktop-automation", "uiautomation", "ocr", "windows", "deepseek-harness"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries",
+]
+dependencies = [
+    # The server imports mcp.server.mcpserver, which only exists in mcp 2.x.
+    "mcp>=2.0,<3",
+    "pillow>=10.0",
+    "uiautomation>=2.0; sys_platform == 'win32'",
+    "pywin32>=306; sys_platform == 'win32'",
+]
+
+[project.urls]
+Homepage = "https://github.com/yangdw2024/omni-desktop-mcp"
+Issues = "https://github.com/yangdw2024/omni-desktop-mcp/issues"
+
+[project.scripts]
+omni-desktop-mcp = "omni_desktop_mcp.server:main"
+omni-desktop-mcp-install = "omni_desktop_mcp.install_clients:main"
+
+[tool.setuptools.packages.find]
+include = ["omni_desktop_mcp*"]
+
+[tool.setuptools.package-data]
+# The WinRT OCR worker is a PowerShell script loaded at runtime; without this it is missing from the wheel.
+omni_desktop_mcp = ["backends/*.ps1", "skill/*/SKILL.md"]
