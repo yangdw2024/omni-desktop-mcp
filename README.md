@@ -69,7 +69,7 @@ Or add it by hand. Generic snippets are in [`clients/doubao-mcp.json`](clients/d
 
 If `python` on your PATH is not the one you installed into, use the absolute path to that `python.exe`.
 
-**DeepSeek Harness** can mount it as a configuration-only bundle using its built-in MCP client:
+**DeepSeek Harness**: the repository root is also a configuration-only DSH bundle (`package.json` with `dsh.bundle`, plus `cordis.patch.yml`) that mounts the server through DSH's built-in MCP client. It does not ship the Python server itself, so run `pip install omni-desktop-mcp` first. The bundle launches `python -m omni_desktop_mcp`, so `python` on DSH's PATH must be the one you installed into; if it is not, set `command` to the absolute path of that `python.exe`. This bundle has been exercised only in the form below with an absolute Python path; resolving a bare `python` from a clean DSH profile has not been verified yet. The equivalent patch row is:
 
 ```yaml
 - insert:

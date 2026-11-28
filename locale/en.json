@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Omni desktop control MCP",
+    "description": "Mounts the omni-desktop-mcp server so sessions get desktop_observe, desktop_act and desktop_status tools (UI Automation tree diffs, WinRT OCR, background-first input). Windows only. Requires `pip install omni-desktop-mcp` with python on PATH, otherwise edit the command to an absolute python path."
+  }
+}

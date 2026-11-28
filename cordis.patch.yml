@@ -1,0 +1,15 @@
+- insert:
+    - id: omni-desktop-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: desktop
+        transport: stdio
+        command: python
+        args:
+          - -m
+          - omni_desktop_mcp
+        env:
+          PYTHONIOENCODING: utf-8
+        toolCallTimeoutMs: 120000
+        startupTimeoutMs: 25000
+        failOnStartupError: false

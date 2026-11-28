@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Omni 桌面控制 MCP",
+    "description": "挂载 omni-desktop-mcp 服务，会话获得 desktop_observe、desktop_act、desktop_status 工具（UI Automation 控件树增量、WinRT OCR、后台优先输入）。仅支持 Windows。需要先 `pip install omni-desktop-mcp` 且 python 在 PATH 中，否则请把 command 改成 python 的绝对路径。"
+  }
+}
