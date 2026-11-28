@@ -1,9 +1,28 @@
 ---
 name: omni-desktop-control
+slug: omni-desktop-control
+version: 0.1.0
+displayName: Omni Desktop Control (Windows MCP)
+summary: "Windows desktop GUI automation via Omni-Desktop-MCP: compact UIA tree diffs, native WinRT Chinese/English OCR, background-first input delivery, and safety guardrails."
 description: "Desktop GUI automation through the Omni-Desktop-MCP server (desktop_observe, desktop_act, desktop_status). Use when you must operate or inspect a native desktop application that has no CLI, API, or dedicated skill, using compact UI Automation trees, Windows OCR (Chinese and English), and background-first input delivery."
+tags: [desktop-automation, computer-use, mcp, windows, uiautomation, ocr]
+license: MIT
+homepage: https://github.com/yangdw2024/omni-desktop-mcp
 ---
 
-# Omni-Desktop control
+# Omni-Desktop Control
+
+## Setup (if `desktop_observe` is not yet registered)
+
+Install the backing MCP server from PyPI (Windows 10/11, Python 3.10+):
+
+```powershell
+pip install omni-desktop-mcp
+omni-desktop-mcp-install          # dry-run preview of detected clients
+omni-desktop-mcp-install --apply  # registers with Antigravity / Codex / Trae CN (creates .bak backups)
+```
+
+Or mount `python -m omni_desktop_mcp` over MCP `stdio` (or `omni-desktop-mcp --http --host 127.0.0.1 --port 8765` for local Streamable HTTP). Source & DSH bundle: https://github.com/yangdw2024/omni-desktop-mcp
 
 ## Prefer an API when one exists
 
