@@ -78,7 +78,12 @@ class MacOSDesktopBackend(DesktopBackend):
     def inspect_ui_tree(self, window: WindowInfo, max_elements: int = 120, timeout_sec: float = 2.0) -> tuple[list[ElementNode], bool, str]:
         return [], False, "macOS AXUIElement traversal requires pyobjc-framework-ApplicationServices on macOS."
 
-    def capture_image(self, window: WindowInfo | None = None, region: Rect | None = None) -> tuple[Image.Image, Rect]:
+    def capture_image(
+        self,
+        window: WindowInfo | None = None,
+        region: Rect | None = None,
+        background_capture: bool = True,
+    ) -> tuple[Image.Image, Rect]:
         import tempfile
 
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
@@ -91,7 +96,14 @@ class MacOSDesktopBackend(DesktopBackend):
         w, h = img.size
         return img, Rect(0, 0, w, h)
 
-    def run_ocr(self, image: Image.Image, origin_rect: Rect, window_ref: str, lang: str = "auto") -> list[OcrItem]:
+    def run_ocr(
+        self,
+        image: Image.Image,
+        origin_rect: Rect,
+        window_ref: str,
+        lang: str = "auto",
+        engine: str = "auto",
+    ) -> list[OcrItem]:
         return []
 
     def click(self, window: WindowInfo | None, element: ElementNode | None, point: tuple[int, int] | None, button: str = "left", clicks: int = 1, delivery: str = "auto", restore_focus: bool = True) -> ActionResult:

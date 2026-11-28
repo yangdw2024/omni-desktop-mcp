@@ -1,4 +1,4 @@
-"""Windows production desktop backend: Per-Monitor DPI v2, UIA BFS, WinRT OCR, 3-tier delivery."""
+"""Windows production desktop backend: Per-Monitor DPI v2, STA COM FindAllBuildCache, PrintWindow background capture, dual OCR, 3-tier delivery."""
 
 from __future__ import annotations
 
@@ -6,26 +6,23 @@ import atexit
 import collections
 import ctypes
 import ctypes.wintypes as wt
-import json
 import os
 import re
 import subprocess
-import tempfile
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
-from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageGrab
 
-import win32api
 import win32clipboard
 import win32con
 import win32gui
 import win32process
+import win32ui
 
 from omni_desktop_mcp.backends.base import DesktopBackend
+from omni_desktop_mcp.backends.ocr import OcrManager
 from omni_desktop_mcp.models import ActionResult, ElementNode, OcrItem, Rect, WindowInfo
 
 
@@ -69,6 +66,8 @@ MOUSEEVENTF_ABSOLUTE = 0x8000
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
+
+PW_RENDERFULLCONTENT = 0x00000002
 
 ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
 
@@ -156,42 +155,96 @@ VK_MAP: dict[str, int] = {
 
 EXTENDED_VKS = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D}
 
-INTERACTIVE_CONTROL_TYPES = {
-    "ButtonControl",
-    "CheckBoxControl",
-    "ComboBoxControl",
-    "DataItemControl",
-    "DocumentControl",
-    "EditControl",
-    "HyperlinkControl",
-    "ListItemControl",
-    "MenuItemControl",
-    "RadioButtonControl",
-    "ScrollBarControl",
-    "SliderControl",
-    "SpinnerControl",
-    "SplitButtonControl",
-    "TabItemControl",
-    "TreeItemControl",
+UIA_CONTROL_TYPE_MAP: dict[int, str] = {
+    50000: "Button",
+    50001: "Calendar",
+    50002: "CheckBox",
+    50003: "ComboBox",
+    50004: "Edit",
+    50005: "Hyperlink",
+    50006: "Image",
+    50007: "ListItem",
+    50008: "List",
+    50009: "Menu",
+    50010: "MenuBar",
+    50011: "MenuItem",
+    50012: "ProgressBar",
+    50013: "RadioButton",
+    50014: "ScrollBar",
+    50015: "Slider",
+    50016: "Spinner",
+    50017: "StatusBar",
+    50018: "Tab",
+    50019: "TabItem",
+    50020: "Text",
+    50021: "ToolBar",
+    50022: "ToolTip",
+    50023: "Tree",
+    50024: "TreeItem",
+    50025: "Custom",
+    50026: "Group",
+    50027: "Thumb",
+    50028: "DataGrid",
+    50029: "DataItem",
+    50030: "Document",
+    50031: "SplitButton",
+    50032: "Window",
+    50033: "Pane",
+    50034: "Header",
+    50035: "HeaderItem",
+    50036: "Table",
+    50037: "TitleBar",
+    50038: "Separator",
 }
 
-CONTAINER_ONLY_TYPES = {
-    "PaneControl",
-    "GroupControl",
-    "CustomControl",
-    "WindowControl",
-    "ToolBarControl",
-    "MenuBarControl",
-    "MenuControl",
-    "TabControl",
-    "ListControl",
-    "TreeControl",
-    "TableControl",
-    "DataGridControl",
-    "HeaderControl",
-    "StatusBarControl",
-    "TitleBarControl",
+INTERACTIVE_SHORT_TYPES = {
+    "Button",
+    "CheckBox",
+    "ComboBox",
+    "DataItem",
+    "Document",
+    "Edit",
+    "Hyperlink",
+    "ListItem",
+    "MenuItem",
+    "RadioButton",
+    "ScrollBar",
+    "Slider",
+    "Spinner",
+    "SplitButton",
+    "TabItem",
+    "TreeItem",
 }
+
+INTERACTIVE_CONTROL_TYPES = {f"{t}Control" for t in INTERACTIVE_SHORT_TYPES}
+
+# UIA Property IDs
+_PID_BOUNDING_RECT = 30001
+_PID_CONTROL_TYPE = 30003
+_PID_NAME = 30005
+_PID_HAS_FOCUS = 30008
+_PID_IS_ENABLED = 30010
+_PID_AUTOMATION_ID = 30011
+_PID_CLASS_NAME = 30012
+_PID_IS_OFFSCREEN = 30022
+_PID_IS_EXPAND = 30028
+_PID_IS_INVOKE = 30031
+_PID_IS_SELECT = 30036
+_PID_IS_SCROLL = 30037
+_PID_IS_TOGGLE = 30041
+_PID_IS_VALUE = 30043
+_PID_VALUE_VALUE = 30045
+_PID_SELECT_IS_SELECTED = 30079
+_PID_TOGGLE_STATE = 30086
+
+# UIA Pattern IDs
+_PAT_INVOKE = 10000
+_PAT_VALUE = 10002
+_PAT_SCROLL = 10004
+_PAT_EXPAND_COLLAPSE = 10005
+_PAT_SELECTION_ITEM = 10010
+_PAT_TEXT = 10014
+_PAT_TOGGLE = 10015
 
 
 def _send_inputs(inputs: list[INPUT]) -> int:
@@ -200,10 +253,10 @@ def _send_inputs(inputs: list[INPUT]) -> int:
 
 
 def _virtual_desktop_bounds() -> tuple[int, int, int, int]:
-    vx = _user32.GetSystemMetrics(76)  # SM_XVIRTUALSCREEN
-    vy = _user32.GetSystemMetrics(77)  # SM_YVIRTUALSCREEN
-    vw = _user32.GetSystemMetrics(78)  # SM_CXVIRTUALSCREEN
-    vh = _user32.GetSystemMetrics(79)  # SM_CYVIRTUALSCREEN
+    vx = _user32.GetSystemMetrics(76)
+    vy = _user32.GetSystemMetrics(77)
+    vw = _user32.GetSystemMetrics(78)
+    vh = _user32.GetSystemMetrics(79)
     if vw <= 0 or vh <= 0:
         vw = _user32.GetSystemMetrics(0)
         vh = _user32.GetSystemMetrics(1)
@@ -221,7 +274,6 @@ def _to_abs_coords(x: int, y: int) -> tuple[int, int]:
 def _is_window_cloaked(hwnd: int) -> bool:
     try:
         cloaked = ctypes.c_int(0)
-        # DWMWA_CLOAKED = 14
         res = _dwmapi.DwmGetWindowAttribute(
             wt.HWND(hwnd), wt.DWORD(14), ctypes.byref(cloaked), ctypes.sizeof(cloaked)
         )
@@ -238,6 +290,19 @@ def _get_window_dpi_scale(hwnd: int) -> float:
     except Exception:
         pass
     return 1.0
+
+
+def _get_monitor_dpi_for_window(hwnd: int) -> int:
+    try:
+        hmon = _user32.MonitorFromWindow(wt.HWND(hwnd), 2)  # MONITOR_DEFAULTTONEAREST
+        mdx = wt.UINT(0)
+        mdy = wt.UINT(0)
+        res = ctypes.windll.shcore.GetDpiForMonitor(wt.HMONITOR(hmon), 0, ctypes.byref(mdx), ctypes.byref(mdy))
+        if res == 0 and mdx.value > 0:
+            return int(mdx.value)
+    except Exception:
+        pass
+    return 96
 
 
 def _get_process_name(pid: int) -> str:
@@ -270,113 +335,340 @@ def _resolve_vk(key: str) -> int | None:
     return None
 
 
-class _WinRTOcrClient:
-    """Persistent PowerShell WinRT OCR subprocess (~50-150ms after lazy warm-up)."""
+def _is_blank_or_black_frame(img: Image.Image) -> bool:
+    """Detect all-black or completely uniform PrintWindow frames (e.g. exclusive OpenGL/DX)."""
+    try:
+        extrema = img.getextrema()
+        # RGB returns ((rmin, rmax), (gmin, gmax), (bmin, bmax))
+        if all(lo == hi for lo, hi in extrema):
+            return True
+    except Exception:
+        return False
+    return False
+
+
+class _STAUiaSession:
+    """Dedicated single-threaded STA COM runner for fast UIA CacheRequest + direct element handles."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._proc: subprocess.Popen[str] | None = None
-        self._languages: list[str] = []
-        self._script = Path(__file__).with_name("winrt_ocr_worker.ps1")
-        atexit.register(self.close)
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="omni-uia-sta")
+        self._initialized = False
+        self._com_ready = False
+        self._uia_mod: Any = None
+        self._uia: Any = None
+        self._cache_req: Any = None
+        self._cond_visible: Any = None
+        # Live COM element cache keyed by (hwnd, runtime_id) — ONLY touched on the STA thread!
+        self._el_cache: dict[int, dict[tuple[int, ...], Any]] = {}
+        atexit.register(self._pool.shutdown, False)
 
-    def _ensure_started(self) -> None:
-        if self._proc is not None and self._proc.poll() is None:
-            return
-        self._proc = subprocess.Popen(
-            [
-                "powershell",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                str(self._script),
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        assert self._proc.stdout is not None
-        ready_line = self._proc.stdout.readline().strip()
-        if not ready_line:
-            raise RuntimeError("WinRT OCR worker exited before reporting ready.")
-        info = json.loads(ready_line)
-        self._languages = list(info.get("languages") or [])
-
-    def available_languages(self) -> list[str]:
-        with self._lock:
-            try:
-                self._ensure_started()
-                return list(self._languages)
-            except Exception:
-                return []
-
-    def recognize(self, image: Image.Image, lang: str = "auto") -> list[dict[str, Any]]:
-        tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
-        tmp_path = tmp.name
-        tmp.close()
+    def _ensure_com_on_sta(self) -> bool:
+        if self._initialized:
+            return self._com_ready
+        self._initialized = True
         try:
-            image.save(tmp_path, format="PNG")
-            with self._lock:
-                self._ensure_started()
-                assert self._proc is not None and self._proc.stdin is not None and self._proc.stdout is not None
-                req = json.dumps({"path": tmp_path, "lang": lang}, ensure_ascii=False)
-                self._proc.stdin.write(req + "\n")
-                self._proc.stdin.flush()
-                resp_line = self._proc.stdout.readline().strip()
-                if not resp_line:
-                    self.close()
-                    raise RuntimeError("WinRT OCR worker returned empty response.")
-                data = json.loads(resp_line)
-                if not data.get("ok"):
-                    raise RuntimeError(data.get("error") or "WinRT OCR failed")
-                return list(data.get("lines") or [])
-        finally:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+            import comtypes
+            import comtypes.client
 
-    def close(self) -> None:
-        if self._proc is not None:
+            comtypes.CoInitialize()
+            mod = comtypes.client.GetModule("UIAutomationCore.dll")
+            uia = comtypes.client.CreateObject(
+                "{ff48dba4-60ef-4201-aa87-54103eef594e}", interface=mod.IUIAutomation
+            )
+            req = uia.CreateCacheRequest()
+            for pid in (
+                _PID_BOUNDING_RECT,
+                _PID_CONTROL_TYPE,
+                _PID_NAME,
+                _PID_HAS_FOCUS,
+                _PID_IS_ENABLED,
+                _PID_AUTOMATION_ID,
+                _PID_CLASS_NAME,
+                _PID_IS_OFFSCREEN,
+                _PID_IS_EXPAND,
+                _PID_IS_INVOKE,
+                _PID_IS_SELECT,
+                _PID_IS_SCROLL,
+                _PID_IS_TOGGLE,
+                _PID_IS_VALUE,
+                _PID_VALUE_VALUE,
+                _PID_SELECT_IS_SELECTED,
+                _PID_TOGGLE_STATE,
+            ):
+                req.AddProperty(pid)
+            self._uia_mod = mod
+            self._uia = uia
+            self._cache_req = req
+            self._cond_visible = uia.CreatePropertyCondition(_PID_IS_OFFSCREEN, False)
+            self._com_ready = True
+        except Exception:
+            self._com_ready = False
+        return self._com_ready
+
+    def run(self, fn: Any, timeout: float = 2.5) -> Any:
+        return self._pool.submit(fn).result(timeout=timeout)
+
+    def inspect_fast(
+        self, hwnd: int, window_ref: str, max_elements: int
+    ) -> tuple[list[ElementNode], bool, str]:
+        """Fast single-RPC COM FindAllBuildCache traversal on STA thread."""
+        if not self._ensure_com_on_sta():
+            raise RuntimeError("com_uia_unavailable")
+
+        root = self._uia.ElementFromHandle(hwnd)
+        if root is None:
+            return [], False, "Unable to attach UIA root to window handle."
+
+        # TreeScope_Descendants = 4
+        arr = root.FindAllBuildCache(4, self._cond_visible, self._cache_req)
+        total = int(arr.Length)
+
+        interactive: list[tuple[int, int, ElementNode, Any]] = []
+        texts: list[tuple[int, int, ElementNode, Any]] = []
+
+        for i in range(total):
             try:
-                if self._proc.stdin:
-                    self._proc.stdin.write('{"cmd":"quit"}\n')
-                    self._proc.stdin.flush()
-                self._proc.terminate()
+                el = arr.GetElement(i)
+                r = el.CachedBoundingRectangle
+                w = int(r.right - r.left)
+                h = int(r.bottom - r.top)
+                if w <= 0 or h <= 0:
+                    continue
+                ctype_id = int(el.CachedControlType)
+                short_type = UIA_CONTROL_TYPE_MAP.get(ctype_id, f"Type{ctype_id}")
+                name = str(el.CachedName or "")
+                is_interactive = short_type in INTERACTIVE_SHORT_TYPES
+                is_useful_text = short_type == "Text" and bool(name.strip())
+                if not is_interactive and not is_useful_text:
+                    continue
+
+                patterns: list[str] = []
+                value = ""
+                toggle_state: str | None = None
+                selected: bool | None = None
+
+                if bool(el.GetCachedPropertyValue(_PID_IS_INVOKE)):
+                    patterns.append("Invoke")
+                if bool(el.GetCachedPropertyValue(_PID_IS_VALUE)):
+                    patterns.append("Value")
+                    v = el.GetCachedPropertyValue(_PID_VALUE_VALUE)
+                    if isinstance(v, str):
+                        value = v
+                if bool(el.GetCachedPropertyValue(_PID_IS_TOGGLE)):
+                    patterns.append("Toggle")
+                    ts = el.GetCachedPropertyValue(_PID_TOGGLE_STATE)
+                    if isinstance(ts, int):
+                        toggle_state = {0: "off", 1: "on", 2: "indeterminate"}.get(ts)
+                if bool(el.GetCachedPropertyValue(_PID_IS_SELECT)):
+                    patterns.append("Select")
+                    sv = el.GetCachedPropertyValue(_PID_SELECT_IS_SELECTED)
+                    if isinstance(sv, (bool, int)):
+                        selected = bool(sv)
+                if bool(el.GetCachedPropertyValue(_PID_IS_EXPAND)):
+                    patterns.append("Expand")
+                if bool(el.GetCachedPropertyValue(_PID_IS_SCROLL)):
+                    patterns.append("Scroll")
+
+                rid: tuple[int, ...] | None = None
+                try:
+                    raw_rid = el.GetRuntimeId()
+                    if raw_rid:
+                        rid = tuple(int(x) for x in raw_rid)
+                except Exception:
+                    pass
+
+                node = ElementNode(
+                    ref="",
+                    control_type=short_type,
+                    name=name,
+                    rect=Rect(int(r.left), int(r.top), w, h),
+                    value=value,
+                    automation_id=str(el.CachedAutomationId or ""),
+                    class_name=str(el.CachedClassName or ""),
+                    enabled=bool(el.CachedIsEnabled),
+                    focused=bool(el.CachedHasKeyboardFocus),
+                    toggle_state=toggle_state,
+                    selected=selected,
+                    patterns=patterns,
+                    runtime_id=rid,
+                    depth=0,
+                )
+                entry = (int(r.top) // 16, int(r.left), node, el)
+                if is_interactive:
+                    interactive.append(entry)
+                else:
+                    texts.append(entry)
+            except Exception:
+                continue
+
+        # Prioritize interactive controls, fill remaining slots with text labels up to max_elements
+        interactive.sort(key=lambda t: (t[0], t[1]))
+        texts.sort(key=lambda t: (t[0], t[1]))
+
+        budget_text = max(0, min(max_elements // 3, max_elements - len(interactive)))
+        combined = interactive[:max_elements] + texts[:budget_text]
+        truncated = (len(interactive) > max_elements) or (len(interactive) + len(texts) > len(combined))
+
+        # Populate live COM cache for this hwnd so L1 actions skip tree re-walks
+        handle_map: dict[tuple[int, ...], Any] = {}
+        out: list[ElementNode] = []
+        for idx, (_, _, node, com_el) in enumerate(combined, start=1):
+            node.ref = f"{window_ref}:e{idx}"
+            out.append(node)
+            if node.runtime_id is not None:
+                handle_map[node.runtime_id] = com_el
+        self._el_cache[hwnd] = handle_map
+        # Bound cached windows
+        if len(self._el_cache) > 12:
+            oldest = next(iter(self._el_cache))
+            if oldest != hwnd:
+                self._el_cache.pop(oldest, None)
+
+        return out, truncated, ""
+
+    def get_cached_com_element(self, hwnd: int, element: ElementNode) -> Any | None:
+        if element.runtime_id is None:
+            return None
+        return self._el_cache.get(hwnd, {}).get(element.runtime_id)
+
+    def try_com_l1_click(self, hwnd: int, element: ElementNode) -> tuple[bool, str] | None:
+        """Fast COM L1 invoke using cached element handle. Returns None if cache miss."""
+        if not self._com_ready:
+            return None
+        el = self.get_cached_com_element(hwnd, element)
+        if el is None:
+            return None
+        mod = self._uia_mod
+        # Verify element still alive
+        try:
+            _ = el.CurrentBoundingRectangle
+        except Exception:
+            return False, "stale_element_token"
+
+        for pat_id, iface, fn_name, msg in (
+            (_PAT_INVOKE, mod.IUIAutomationInvokePattern, "Invoke", "Invoked via COM UIA InvokePattern (cached background)"),
+            (_PAT_TOGGLE, mod.IUIAutomationTogglePattern, "Toggle", "Toggled via COM UIA TogglePattern (cached background)"),
+            (_PAT_SELECTION_ITEM, mod.IUIAutomationSelectionItemPattern, "Select", "Selected via COM UIA SelectionItemPattern (cached background)"),
+        ):
+            try:
+                pat = el.GetCurrentPatternAs(pat_id, iface._iid_)
+                if pat:
+                    getattr(pat.QueryInterface(iface), fn_name)()
+                    return True, msg
             except Exception:
                 pass
-            self._proc = None
+        try:
+            pat = el.GetCurrentPatternAs(_PAT_EXPAND_COLLAPSE, mod.IUIAutomationExpandCollapsePattern._iid_)
+            if pat:
+                exp = pat.QueryInterface(mod.IUIAutomationExpandCollapsePattern)
+                if exp.CurrentExpandCollapseState == 0:
+                    exp.Expand()
+                else:
+                    exp.Collapse()
+                return True, "Toggled via COM UIA ExpandCollapsePattern (cached background)"
+        except Exception:
+            pass
+        return False, "background_unavailable"
+
+    def try_com_l1_set_value(
+        self, hwnd: int, element: ElementNode, text: str, clear_first: bool
+    ) -> tuple[bool, str, str | None] | None:
+        if not self._com_ready:
+            return None
+        el = self.get_cached_com_element(hwnd, element)
+        if el is None:
+            return None
+        mod = self._uia_mod
+        try:
+            _ = el.CurrentBoundingRectangle
+        except Exception:
+            return False, "stale_element_token", None
+        try:
+            pat = el.GetCurrentPatternAs(_PAT_VALUE, mod.IUIAutomationValuePattern._iid_)
+            if not pat:
+                return False, "background_unavailable", None
+            vp = pat.QueryInterface(mod.IUIAutomationValuePattern)
+            if bool(vp.CurrentIsReadOnly):
+                return False, "readonly_value_pattern", None
+            existing = "" if clear_first else (vp.CurrentValue or "")
+            vp.SetValue(existing + text)
+            readback = vp.CurrentValue
+            return True, "Set via COM UIA ValuePattern (cached background)", readback
+        except Exception as exc:
+            return False, f"value_pattern_failed: {exc}", None
+
+    def try_com_readback(self, hwnd: int, element: ElementNode) -> str | None:
+        if not self._com_ready:
+            return None
+        el = self.get_cached_com_element(hwnd, element)
+        if el is None:
+            return None
+        mod = self._uia_mod
+        try:
+            pat = el.GetCurrentPatternAs(_PAT_VALUE, mod.IUIAutomationValuePattern._iid_)
+            if pat:
+                return pat.QueryInterface(mod.IUIAutomationValuePattern).CurrentValue
+        except Exception:
+            pass
+        try:
+            pat = el.GetCurrentPatternAs(_PAT_TEXT, mod.IUIAutomationTextPattern._iid_)
+            if pat:
+                return pat.QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(400)
+        except Exception:
+            pass
+        return None
+
+    def try_com_scroll(self, hwnd: int, element: ElementNode, delta: int, horizontal: bool) -> bool | None:
+        if not self._com_ready:
+            return None
+        el = self.get_cached_com_element(hwnd, element)
+        if el is None:
+            return None
+        mod = self._uia_mod
+        try:
+            pat = el.GetCurrentPatternAs(_PAT_SCROLL, mod.IUIAutomationScrollPattern._iid_)
+            if not pat:
+                return False
+            sp = pat.QueryInterface(mod.IUIAutomationScrollPattern)
+            amt = 1 if delta > 0 else 4
+            if horizontal:
+                sp.Scroll(amt, 2)
+            else:
+                sp.Scroll(2, amt)
+            return True
+        except Exception:
+            return False
 
 
 class WindowsDesktopBackend(DesktopBackend):
     platform_name = "windows"
 
-    def __init__(self) -> None:
-        self._ocr = _WinRTOcrClient()
-        self._uia_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="omni-uia")
-        atexit.register(self._uia_pool.shutdown, False)
+    def __init__(self, ocr_manager: OcrManager | None = None) -> None:
+        self._ocr = ocr_manager if ocr_manager is not None else OcrManager()
+        self._sta = _STAUiaSession()
+        self.last_capture_note: str = ""
+        self.last_ocr_meta: dict[str, Any] = {}
+        self.last_uia_engine: str = "com_cache_request"
 
     def health(self) -> dict[str, Any]:
         vx, vy, vw, vh = _virtual_desktop_bounds()
         fg = self.get_foreground_window()
+        ocr_caps = self._ocr.capabilities()
         return {
             "platform": "windows",
             "status": "ready",
             "dpi_awareness": "PerMonitorV2",
             "virtual_screen": {"x": vx, "y": vy, "width": vw, "height": vh},
             "foreground_window": fg.to_compact_line() if fg else None,
-            "winrt_ocr_languages": self._ocr.available_languages(),
+            "uia_engine": "COM IUIAutomation.FindAllBuildCache (STA) + BFS fallback",
+            "background_capture": "PrintWindow(PW_RENDERFULLCONTENT) + black-frame screen fallback",
+            "ocr_engines": ocr_caps,
+            "winrt_ocr_languages": ocr_caps.get("winrt_languages", []),
             "delivery_modes": ["auto (L1 background -> L2 foreground -> L3 bypass)", "background", "foreground"],
         }
 
     def is_emergency_stop_pressed(self) -> bool:
         try:
-            # VK_ESCAPE = 0x1B, high bit = currently held down
             return bool(_user32.GetAsyncKeyState(0x1B) & 0x8000)
         except Exception:
             return False
@@ -437,7 +729,6 @@ class WindowsDesktopBackend(DesktopBackend):
             return True
 
         win32gui.EnumWindows(_enum_cb, None)
-        # Keep foreground first
         results.sort(key=lambda w: (not w.is_foreground, w.is_minimized, w.title.lower()))
         return results
 
@@ -454,15 +745,12 @@ class WindowsDesktopBackend(DesktopBackend):
         if isinstance(query, int):
             return self._window_info_from_hwnd(query, fg_hwnd=fg_hwnd)
         q = str(query).strip()
-        # 1. Alias like "w1"
         if re.fullmatch(r"w\d+", q, re.IGNORECASE):
             hwnd = alias_resolver(q.lower())
             if hwnd:
                 return self._window_info_from_hwnd(hwnd, ref=q.lower(), fg_hwnd=fg_hwnd)
-        # 2. Numeric hwnd string
         if q.isdigit():
             return self._window_info_from_hwnd(int(q), fg_hwnd=fg_hwnd)
-        # 3. Title / process regex or substring match
         wins = self.list_windows()
         try:
             pat = re.compile(q, re.IGNORECASE)
@@ -473,25 +761,33 @@ class WindowsDesktopBackend(DesktopBackend):
                 return w
         return None
 
-    # --- UIA Inspection (timeout-isolated COM thread) ---
+    # --- UIA Inspection (Fast STA COM CacheRequest with BFS fallback) ---
     def inspect_ui_tree(
         self, window: WindowInfo, max_elements: int = 120, timeout_sec: float = 2.0
     ) -> tuple[list[ElementNode], bool, str]:
         if window.unresponsive:
             return [], False, "Window reported as unresponsive by Windows; skipped UIA walk."
 
-        future = self._uia_pool.submit(
-            self._inspect_ui_tree_worker, window.handle, window.ref or "w1", max_elements, timeout_sec
-        )
+        def _run_inspect() -> tuple[list[ElementNode], bool, str]:
+            try:
+                els, trunc, note = self._sta.inspect_fast(window.handle, window.ref or "w1", max_elements)
+                self.last_uia_engine = "com_cache_request"
+                return els, trunc, note
+            except Exception as exc:
+                self.last_uia_engine = "bfs_fallback"
+                els, trunc, note = self._inspect_ui_tree_bfs(window.handle, window.ref or "w1", max_elements, timeout_sec)
+                prefix = f"COM UIA fallback ({exc})"
+                return els, trunc, f"{prefix}; {note}" if note else prefix
+
         try:
-            return future.result(timeout=timeout_sec + 0.5)
+            return self._sta.run(_run_inspect, timeout=timeout_sec + 0.6)
         except FuturesTimeout:
             return [], True, f"UIA walk timed out after {timeout_sec:.1f}s; try mode='ocr' or mode='screenshot'."
         except Exception as exc:
             return [], False, f"UIA walk error: {exc}"
 
     @staticmethod
-    def _inspect_ui_tree_worker(
+    def _inspect_ui_tree_bfs(
         hwnd: int, window_ref: str, max_elements: int, timeout_sec: float
     ) -> tuple[list[ElementNode], bool, str]:
         import uiautomation as auto
@@ -506,7 +802,6 @@ class WindowsDesktopBackend(DesktopBackend):
             if root is None:
                 return [], False, "Unable to attach UIA root to window handle."
 
-            # BFS traversal: avoids deep-subtree starvation (cua #3960)
             queue: collections.deque[tuple[Any, int]] = collections.deque([(root, 0)])
             visited = 0
             max_visit = max(max_elements * 8, 600)
@@ -615,11 +910,9 @@ class WindowsDesktopBackend(DesktopBackend):
                         )
                         idx += 1
 
-                # Enqueue children
                 if depth < 14:
                     try:
-                        children = ctrl.GetChildren()
-                        for ch in children:
+                        for ch in ctrl.GetChildren():
                             queue.append((ch, depth + 1))
                     except Exception:
                         pass
@@ -629,8 +922,7 @@ class WindowsDesktopBackend(DesktopBackend):
 
         return elements, truncated, note
 
-    def _find_uia_control(self, hwnd: int, element: ElementNode, timeout_sec: float = 1.5) -> Any:
-        """Locate live UIA control by runtime_id (primary) or automation_id+name+rect (fallback)."""
+    def _find_uia_control_bfs(self, hwnd: int, element: ElementNode, timeout_sec: float = 1.5) -> Any:
         import uiautomation as auto
 
         root = auto.ControlFromHandle(hwnd)
@@ -672,11 +964,118 @@ class WindowsDesktopBackend(DesktopBackend):
                 pass
         return best_fallback
 
-    # --- Capture & OCR ---
+    # --- Capture (PrintWindow background capture + screen fallback) & Dual OCR ---
+    @staticmethod
+    def _capture_window_printwindow(hwnd: int) -> tuple[Image.Image, Rect] | None:
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        width, height = right - left, bottom - top
+        if width <= 0 or height <= 0:
+            return None
+
+        hdc_w = None
+        mfc_dc = None
+        save_dc = None
+        bmp = None
+        try:
+            hdc_w = win32gui.GetWindowDC(hwnd)
+            if not hdc_w:
+                return None
+            mfc_dc = win32ui.CreateDCFromHandle(hdc_w)
+            save_dc = mfc_dc.CreateCompatibleDC()
+            bmp = win32ui.CreateBitmap()
+            bmp.CreateCompatibleBitmap(mfc_dc, width, height)
+            save_dc.SelectObject(bmp)
+            ok = _user32.PrintWindow(wt.HWND(hwnd), wt.HDC(save_dc.GetSafeHdc()), wt.UINT(PW_RENDERFULLCONTENT))
+            if not ok:
+                return None
+            bmpinfo = bmp.GetInfo()
+            bmpstr = bmp.GetBitmapBits(True)
+            img = Image.frombuffer(
+                "RGB",
+                (bmpinfo["bmWidth"], bmpinfo["bmHeight"]),
+                bmpstr,
+                "raw",
+                "BGRX",
+                0,
+                1,
+            ).copy()
+            if _is_blank_or_black_frame(img):
+                return None
+
+            # Fix DPI-unaware windows under >100% Windows scaling: PrintWindow renders the
+            # logical surface into the top-left (width * win_dpi / mon_dpi) sub-rect and leaves
+            # black padding on the right/bottom. Crop and scale back to exact physical window rect
+            # so OCR and screenshot coordinates stay 1:1 with physical screen pixels.
+            try:
+                win_dpi = int(_user32.GetDpiForWindow(wt.HWND(hwnd)) or 0)
+                mon_dpi = _get_monitor_dpi_for_window(hwnd)
+                if 0 < win_dpi < mon_dpi:
+                    lw = max(1, int(round(width * win_dpi / mon_dpi)))
+                    lh = max(1, int(round(height * win_dpi / mon_dpi)))
+                    if lw < width - 4 and lh < height - 4:
+                        right_strip = img.crop((lw + 2, 0, width, lh))
+                        if _is_blank_or_black_frame(right_strip):
+                            img = img.crop((0, 0, lw, lh)).resize((width, height), Image.Resampling.LANCZOS)
+            except Exception:
+                pass
+
+            return img, Rect(left, top, width, height)
+        except Exception:
+            return None
+        finally:
+            try:
+                if bmp is not None:
+                    win32gui.DeleteObject(bmp.GetHandle())
+            except Exception:
+                pass
+            try:
+                if save_dc is not None:
+                    save_dc.DeleteDC()
+            except Exception:
+                pass
+            try:
+                if mfc_dc is not None:
+                    mfc_dc.DeleteDC()
+            except Exception:
+                pass
+            try:
+                if hdc_w:
+                    win32gui.ReleaseDC(hwnd, hdc_w)
+            except Exception:
+                pass
+
     def capture_image(
-        self, window: WindowInfo | None = None, region: Rect | None = None
+        self,
+        window: WindowInfo | None = None,
+        region: Rect | None = None,
+        background_capture: bool = True,
     ) -> tuple[Image.Image, Rect]:
+        self.last_capture_note = ""
         vx, vy, vw, vh = _virtual_desktop_bounds()
+
+        if window is not None and window.is_minimized:
+            self.last_capture_note = "window_minimized_screen_fallback"
+
+        # Prefer background PrintWindow when targeting a non-minimized window
+        if background_capture and window is not None and not window.is_minimized and window.rect.width > 0 and window.rect.height > 0:
+            pw = self._capture_window_printwindow(window.handle)
+            if pw is not None:
+                pw_img, pw_origin = pw
+                if region is not None:
+                    cx1 = max(0, region.x - pw_origin.x)
+                    cy1 = max(0, region.y - pw_origin.y)
+                    cx2 = min(pw_img.width, region.right - pw_origin.x)
+                    cy2 = min(pw_img.height, region.bottom - pw_origin.y)
+                    if cx2 > cx1 and cy2 > cy1:
+                        cropped = pw_img.crop((cx1, cy1, cx2, cy2))
+                        self.last_capture_note = "printwindow_background_crop"
+                        return cropped, Rect(pw_origin.x + cx1, pw_origin.y + cy1, cx2 - cx1, cy2 - cy1)
+                else:
+                    self.last_capture_note = "printwindow_background"
+                    return pw_img, pw_origin
+            else:
+                self.last_capture_note = "fallback_screen_grab"
+
         if region is not None:
             bbox = (region.x, region.y, region.right, region.bottom)
             origin = region
@@ -704,23 +1103,16 @@ class WindowsDesktopBackend(DesktopBackend):
         origin_rect: Rect,
         window_ref: str,
         lang: str = "auto",
+        engine: str = "auto",
     ) -> list[OcrItem]:
-        lines = self._ocr.recognize(image, lang=lang)
-        items: list[OcrItem] = []
-        for idx, line in enumerate(lines, start=1):
-            text = str(line.get("text") or "").strip()
-            if not text:
-                continue
-            rx = origin_rect.x + int(line.get("x", 0))
-            ry = origin_rect.y + int(line.get("y", 0))
-            rw = int(line.get("w", 0))
-            rh = int(line.get("h", 0))
-            items.append(OcrItem(ref=f"{window_ref}:o{idx}", text=text, rect=Rect(rx, ry, rw, rh)))
+        items, eng_used, cache_hit = self._ocr.recognize(
+            image, origin_rect, window_ref, lang=lang, engine=engine
+        )
+        self.last_ocr_meta = {"engine": eng_used, "cache_hit": cache_hit}
         return items
 
     # --- Focus management (L2 / L3 foreground-lock bypass) ---
     def _bring_to_front(self, hwnd: int) -> tuple[bool, str, int]:
-        """Try L2 SetForegroundWindow, then L3 AttachThreadInput bypass. Returns (ok, tier, prev_hwnd)."""
         prev_hwnd = win32gui.GetForegroundWindow()
         if prev_hwnd == hwnd:
             return True, "foreground", prev_hwnd
@@ -736,7 +1128,6 @@ class WindowsDesktopBackend(DesktopBackend):
         except Exception:
             pass
 
-        # L3: ForegroundLockTimeout bypass via AttachThreadInput
         try:
             fg_tid = win32process.GetWindowThreadProcessId(prev_hwnd)[0] if prev_hwnd else 0
             target_tid = win32process.GetWindowThreadProcessId(hwnd)[0]
@@ -837,7 +1228,7 @@ class WindowsDesktopBackend(DesktopBackend):
             finally:
                 win32clipboard.CloseClipboard()
 
-            cls._send_vk_combo([0x11, ord("V")])  # Ctrl+V
+            cls._send_vk_combo([0x11, ord("V")])
             time.sleep(0.06)
         finally:
             if had_text and old_text is not None:
@@ -854,10 +1245,13 @@ class WindowsDesktopBackend(DesktopBackend):
     # --- Public Action Methods ---
     def _try_l1_click(self, hwnd: int, element: ElementNode) -> tuple[bool, str]:
         def _worker() -> tuple[bool, str]:
+            fast = self._sta.try_com_l1_click(hwnd, element)
+            if fast is not None:
+                return fast
             import uiautomation as auto
 
             with auto.UIAutomationInitializerInThread():
-                ctrl = self._find_uia_control(hwnd, element)
+                ctrl = self._find_uia_control_bfs(hwnd, element)
                 if ctrl is None:
                     return False, "stale_element_token"
                 try:
@@ -894,7 +1288,7 @@ class WindowsDesktopBackend(DesktopBackend):
                 return False, "background_unavailable"
 
         try:
-            return self._uia_pool.submit(_worker).result(timeout=2.5)
+            return self._sta.run(_worker, timeout=2.5)
         except Exception as exc:
             return False, f"background_error: {exc}"
 
@@ -910,7 +1304,6 @@ class WindowsDesktopBackend(DesktopBackend):
     ) -> ActionResult:
         action_name = "double_click" if clicks == 2 else ("right_click" if button == "right" else "click")
 
-        # L1: Background UIA pattern click (no mouse move, no focus steal)
         if (
             delivery in {"auto", "background"}
             and element is not None
@@ -942,7 +1335,6 @@ class WindowsDesktopBackend(DesktopBackend):
                     message=f"Element '{element.ref}' has no background click pattern ({note}). Retry with delivery='auto' or delivery='foreground'.",
                 )
 
-        # L2 / L3: Foreground physical click
         target_pt = point or (element.rect.center if element else None)
         if target_pt is None:
             return ActionResult(ok=False, action=action_name, error_code="missing_target", message="Provide target ref or {x, y} coordinates.")
@@ -1009,28 +1401,29 @@ class WindowsDesktopBackend(DesktopBackend):
         delivery: str = "auto",
         restore_focus: bool = True,
     ) -> ActionResult:
-        # L1: Try UIA ScrollPattern
         if delivery in {"auto", "background"} and window is not None and element is not None:
             def _scroll_l1() -> bool:
+                fast = self._sta.try_com_scroll(window.handle, element, delta, horizontal)
+                if fast is not None:
+                    return fast
                 import uiautomation as auto
 
                 with auto.UIAutomationInitializerInThread():
-                    ctrl = self._find_uia_control(window.handle, element)
+                    ctrl = self._find_uia_control_bfs(window.handle, element)
                     if ctrl is None:
                         return False
                     sp = ctrl.GetScrollPattern()
                     if sp is None:
                         return False
-                    # ScrollAmount: SmallDecrement=1, SmallIncrement=4
                     amt = 1 if delta > 0 else 4
                     if horizontal:
-                        sp.Scroll(amt, 2)  # NoAmount=2
+                        sp.Scroll(amt, 2)
                     else:
                         sp.Scroll(2, amt)
                     return True
 
             try:
-                if self._uia_pool.submit(_scroll_l1).result(timeout=2.0):
+                if self._sta.run(_scroll_l1, timeout=2.0):
                     return ActionResult(ok=True, action="scroll", delivery_used="background", message=f"Scrolled via UIA ScrollPattern (delta={delta}).")
             except Exception:
                 pass
@@ -1058,10 +1451,13 @@ class WindowsDesktopBackend(DesktopBackend):
 
     def _readback_value(self, hwnd: int, element: ElementNode) -> str | None:
         def _worker() -> str | None:
+            fast = self._sta.try_com_readback(hwnd, element)
+            if fast is not None:
+                return fast
             import uiautomation as auto
 
             with auto.UIAutomationInitializerInThread():
-                ctrl = self._find_uia_control(hwnd, element)
+                ctrl = self._find_uia_control_bfs(hwnd, element)
                 if ctrl is None:
                     return None
                 try:
@@ -1079,7 +1475,7 @@ class WindowsDesktopBackend(DesktopBackend):
                 return None
 
         try:
-            return self._uia_pool.submit(_worker).result(timeout=2.0)
+            return self._sta.run(_worker, timeout=2.0)
         except Exception:
             return None
 
@@ -1093,13 +1489,15 @@ class WindowsDesktopBackend(DesktopBackend):
         restore_focus: bool = True,
         verify: bool = True,
     ) -> ActionResult:
-        # L1: Try UIA ValuePattern.SetValue (works completely in background!)
         if delivery in {"auto", "background"} and window is not None and element is not None:
             def _l1_set_value() -> tuple[bool, str, str | None]:
+                fast = self._sta.try_com_l1_set_value(window.handle, element, text, clear_first)
+                if fast is not None:
+                    return fast
                 import uiautomation as auto
 
                 with auto.UIAutomationInitializerInThread():
-                    ctrl = self._find_uia_control(window.handle, element)
+                    ctrl = self._find_uia_control_bfs(window.handle, element)
                     if ctrl is None:
                         return False, "stale_element_token", None
                     vp = ctrl.GetValuePattern()
@@ -1109,15 +1507,14 @@ class WindowsDesktopBackend(DesktopBackend):
                         if getattr(vp, "IsReadOnly", False):
                             return False, "readonly_value_pattern", None
                         existing = "" if clear_first else (vp.Value or "")
-                        new_val = existing + text
-                        vp.SetValue(new_val)
+                        vp.SetValue(existing + text)
                         readback = vp.Value
                         return True, "Set via UIA ValuePattern (background)", readback
                     except Exception as exc:
                         return False, f"value_pattern_failed: {exc}", None
 
             try:
-                ok, note, readback = self._uia_pool.submit(_l1_set_value).result(timeout=2.5)
+                ok, note, readback = self._sta.run(_l1_set_value, timeout=2.5)
             except Exception as exc:
                 ok, note, readback = False, str(exc), None
 
@@ -1131,7 +1528,6 @@ class WindowsDesktopBackend(DesktopBackend):
                         message=note,
                         details={"verified": verified, "readback_preview": (readback or "")[:120]},
                     )
-                # ValuePattern silently ignored text (common on Win11 Notepad RichEditD2DPT): fall through to L2!
                 if delivery == "background":
                     return ActionResult(
                         ok=False,
@@ -1144,7 +1540,6 @@ class WindowsDesktopBackend(DesktopBackend):
             elif delivery == "background":
                 return ActionResult(ok=False, action="type", error_code="background_unavailable", message=f"Background typing unavailable ({note}).")
 
-        # L2 / L3: Foreground Unicode / Clipboard-preserving input
         prev_hwnd = win32gui.GetForegroundWindow()
         tier = "foreground"
         if window is not None:
@@ -1260,7 +1655,6 @@ class WindowsDesktopBackend(DesktopBackend):
                 details={"pid": proc.pid, "command": command},
             )
         except FileNotFoundError:
-            # Fallback to os.startfile for registered apps / protocols
             try:
                 os.startfile(command)  # type: ignore[attr-defined]
                 return ActionResult(ok=True, action="launch_app", delivery_used="background", message=f"Started '{command}' via ShellExecute.")

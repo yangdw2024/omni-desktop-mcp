@@ -45,7 +45,10 @@ class DesktopBackend(ABC):
 
     @abstractmethod
     def capture_image(
-        self, window: WindowInfo | None = None, region: Rect | None = None
+        self,
+        window: WindowInfo | None = None,
+        region: Rect | None = None,
+        background_capture: bool = True,
     ) -> tuple[Image.Image, Rect]:
         """Capture PNG-ready PIL image and return (image, screen_physical_origin_rect)."""
 
@@ -56,6 +59,7 @@ class DesktopBackend(ABC):
         origin_rect: Rect,
         window_ref: str,
         lang: str = "auto",
+        engine: str = "auto",
     ) -> list[OcrItem]:
         """Run OCR over image and map boxes back into physical screen coordinates."""
 

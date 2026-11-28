@@ -1,6 +1,6 @@
 {
   "name": "omni-desktop-mcp-dsh",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "DeepSeek Harness bundle that mounts the omni-desktop-mcp Python MCP server (pip install omni-desktop-mcp).",

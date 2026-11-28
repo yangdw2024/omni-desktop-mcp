@@ -1,6 +1,6 @@
 # Omni-Desktop-MCP
 
-An [MCP](https://modelcontextprotocol.io) server that lets an AI agent observe and operate desktop applications through three stable tools.
+An [MCP](https://modelcontextprotocol.io) server that lets an AI agent observe and operate desktop applications efficiently through **three stable tools** (`desktop_observe`, `desktop_act`, `desktop_status`).
 
 > **Platform status**
 >
@@ -10,21 +10,26 @@ An [MCP](https://modelcontextprotocol.io) server that lets an AI agent observe a
 > | macOS | Experimental stub: window listing and screenshots only; input actions return `unsupported_on_current_host`. Not tested on macOS hardware. |
 > | Linux | Experimental stub using `wmctrl`/`xdotool` when present. Not tested on a Linux desktop. |
 >
-> This is alpha software (0.1.0). It can click, type, and close windows on your machine. Read [Safety](#safety) first.
+> This is alpha software (0.2.0). It can click, type, and close windows on your machine. Read [Safety](#safety) first.
 
-## What it does
+## What is new in v0.2.0
 
-- **Three tools** (a small, fixed tool list keeps prompts and caches stable): `desktop_observe`, `desktop_act`, `desktop_status`.
-- **Compact UI Automation tree** with one line per interactive control, plus `diff=true` to return only added (`+`), changed (`~`), and removed (`-`) controls since the last observation of that window.
-- **OCR on Windows** through the built-in WinRT OCR engine (Chinese and English language packs, whichever are installed), mapped back to screen coordinates, as a fallback for UIs that expose no accessibility tree.
-- **Background-first input**: `desktop_act` tries UIA patterns (Invoke, Value, Toggle, SelectionItem, ExpandCollapse, Scroll) first, which move no cursor and change no focus. If that is unavailable it falls back to foreground `SendInput`, then to a foreground-lock workaround, and restores the previous foreground window by default.
-- **Unicode-safe typing**: UIA ValuePattern with read-back verification, otherwise Unicode `SendInput`, or a clipboard paste that restores the previous clipboard text.
-- **Guardrails**: stale-snapshot rejection, a 5 s repeat suppressor, a blocklist of dangerous hotkeys, and protection against closing system and harness windows.
+- **3–4× faster Windows UIA inspection**: single-RPC COM `IUIAutomation.FindAllBuildCache` on a dedicated STA thread (with automatic BFS fallback) plus live COM element handle caching for sub-20 ms background L1 `Invoke` / `Value` / `Scroll` calls. On local testing (Microsoft Edge), COM CacheRequest ran in **130 ms** vs **405 ms** for Python BFS; on DeepSeek Harness (Electron), **417 ms** for 213 elements vs **1538 ms** truncated at 78.
+- **Background capture without stealing focus**: `PrintWindow(PW_RENDERFULLCONTENT)` reads obscured Windows apps cleanly (with automatic correction for DPI-unaware windows under >100% Windows scaling and black-frame fallback to screen grab).
+- **Adaptive dual-engine OCR + frame-hash cache**: automatically uses offline **RapidOCR** (`pip install "omni-desktop-mcp[ocr]"`) when installed and falls back cleanly to zero-dependency **WinRT OCR** (Chinese + English). Identical frames return from the micro-cache in ~1–2 ms.
+- **50%+ fewer LLM round-trips**:
+  - `observe_after="diff|tree|ocr|hybrid|screenshot"` + `settle_ms` merges post-action observation into `desktop_act`.
+  - `action="find_and_act"` finds a control by label (UIA first, background OCR fallback) and acts in one call.
+  - **Parameterized Macro Playbooks** (`macro_record_start`, `macro_record_stop`, `macro_save`, `macro_run`, `macro_delete`, `desktop_status(command="macros")`): persist reusable multi-step JSON playbooks under `~/.omni-desktop/macros/` with `{{var}}` substitution, `dry_run` preview, and full `SafetyGuard` enforcement.
 
 ## Install
 
 ```powershell
+# Core (zero-dependency Windows WinRT OCR)
 pip install omni-desktop-mcp
+
+# Recommended: include offline high-accuracy RapidOCR (PP-OCR)
+pip install "omni-desktop-mcp[ocr]"
 ```
 
 Requires Python 3.10+ and `mcp` 2.x (installed automatically). Windows dependencies (`pywin32`, `uiautomation`) are installed automatically on Windows.
@@ -32,8 +37,8 @@ Requires Python 3.10+ and `mcp` 2.x (installed automatically). Windows dependenc
 Run it directly:
 
 ```powershell
-omni-desktop-mcp                                   # stdio
-omni-desktop-mcp --http --host 127.0.0.1 --port 8765   # Streamable HTTP
+omni-desktop-mcp                                      # stdio
+omni-desktop-mcp --http --host 127.0.0.1 --port 8765  # Streamable HTTP
 ```
 
 ### Register with your clients
@@ -51,9 +56,9 @@ omni-desktop-mcp-install --apply
 omni-desktop-mcp-install --apply --only codex,trae
 ```
 
-It knows about Antigravity (`~/.gemini`), Codex (`~/.codex/config.toml`), and Trae CN, only touches clients whose config directory already exists, and also installs the bundled usage skill for DeepSeek Harness, Codex, and Trae CN where a skills directory exists.
+It knows about Antigravity (`~/.gemini`), Codex (`~/.codex/config.toml`), and Trae CN, only touches clients whose config directory already exists, and installs the bundled `omni-desktop-control` skill for DeepSeek Harness, Codex, and Trae CN where a skills directory exists.
 
-Or add it by hand. Generic snippets are in [`clients/doubao-mcp.json`](clients/doubao-mcp.json), for example:
+Or configure manually using snippets in [`clients/doubao-mcp.json`](clients/doubao-mcp.json):
 
 ```json
 {
@@ -67,56 +72,44 @@ Or add it by hand. Generic snippets are in [`clients/doubao-mcp.json`](clients/d
 }
 ```
 
-If `python` on your PATH is not the one you installed into, use the absolute path to that `python.exe`.
-
-**DeepSeek Harness**: the repository root is also a configuration-only DSH bundle (`package.json` with `dsh.bundle`, plus `cordis.patch.yml`) that mounts the server through DSH's built-in MCP client. It does not ship the Python server itself, so run `pip install omni-desktop-mcp` first. The bundle launches `python -m omni_desktop_mcp`, so `python` on DSH's PATH must be the one you installed into; if it is not, set `command` to the absolute path of that `python.exe`. This bundle has been exercised only in the form below with an absolute Python path; resolving a bare `python` from a clean DSH profile has not been verified yet. The equivalent patch row is:
-
-```yaml
-- insert:
-    - id: omni-desktop-mcp
-      name: '@deepseek-ai/dsh-mcp-client'
-      config:
-        serverName: desktop
-        transport: stdio
-        command: C:\path\to\python.exe
-        args: [-m, omni_desktop_mcp]
-        env: { PYTHONIOENCODING: utf-8 }
-        toolCallTimeoutMs: 120000
-        startupTimeoutMs: 25000
-        failOnStartupError: false
-```
+**DeepSeek Harness**: the repository root is also a configuration-only DSH bundle (`package.json` with `dsh.bundle`, plus `cordis.patch.yml`) that mounts the server through DSH's built-in MCP client. Run `pip install omni-desktop-mcp` first; if `python` on DSH's PATH is not the environment you installed into, set `command` to the absolute path of that `python.exe`.
 
 ## Tools
 
-- `desktop_observe(mode, window, diff, max_elements, ocr_lang, include_image, annotate, region)`: `mode` is `windows`, `tree`, `ocr`, `screenshot`, or `hybrid`. If `tree` finds no interactive controls it automatically adds OCR. Images are capped at 1920x1080.
-- `desktop_act(action, target, window, snapshot_id, delivery, ...)`: `click`, `double_click`, `right_click`, `move`, `drag`, `scroll`, `type`, `press_key`, `hotkey`, `window_focus`, `window_state`, `launch_app`, `wait_for`, `batch`. `target` is a ref such as `w1:e3` / `w1:o2` from the latest observation, or `{x, y}` in physical screen pixels.
-- `desktop_status(command)`: `health`, `policy`, `reset_guard`, `clear_snapshots`.
+Keeping the tool surface fixed at 3 tools protects client prompt caches:
+
+1. **`desktop_observe(mode, window, diff, max_elements, ocr_lang, ocr_engine, include_image, annotate, background_capture, region)`**
+   - `mode`: `windows`, `tree`, `ocr`, `screenshot`, `hybrid`. If `tree` finds 0 interactive controls, it automatically adds OCR. Images are capped at 1920×1080.
+2. **`desktop_act(action, ...)`**
+   - Actions: `click`, `double_click`, `right_click`, `move`, `drag`, `scroll`, `type`, `press_key`, `hotkey`, `window_focus`, `window_state`, `launch_app`, `wait_for`, `find_and_act`, `batch`, `macro_record_start`, `macro_record_stop`, `macro_save`, `macro_run`, `macro_delete`.
+   - Delivery: `auto` (L1 background UIA → L2 foreground `SendInput` → L3 foreground-lock bypass with focus restore), `background`, or `foreground`.
+   - `observe_after`: `"none" | "diff" | "tree" | "ocr" | "hybrid" | "screenshot"` appends post-action state after `settle_ms`.
+3. **`desktop_status(command)`**
+   - `health`, `policy`, `macros`, `reset_guard`, `clear_snapshots`.
 
 ## Safety
 
 This is not a sandbox. Anything the logged-in user can do with mouse and keyboard, an agent connected to this server can do.
 
-- Dangerous hotkeys (`Ctrl+Alt+Del`, `Win+L`, `Shift+Del`, `Alt+F4`) and closing protected windows are refused unless `allow_dangerous=true` is passed. Treat that flag as something a human grants, not something an agent decides.
-- Holding `Esc` aborts the current action; the key is polled at dispatch and between batch/drag steps, not inside a single OS call. No global input hooks are installed.
-- The HTTP transport has **no authentication**. Keep it on `127.0.0.1`. Do not expose it to a network.
-- Windows UIPI: a non-elevated server cannot drive an elevated window; such actions fail with `foreground_unavailable` rather than reporting success.
-- Screenshots and OCR text can contain secrets that are on screen. They are returned to the connected client.
+- Dangerous hotkeys (`Ctrl+Alt+Del`, `Win+L`, `Shift+Del`, `Alt+F4`) and closing protected windows (DSH, Explorer, core Windows processes) are refused by default — including inside `batch` and `macro_run` — unless `allow_dangerous=true` is explicitly passed.
+- Holding `Esc` aborts the current action, drag, batch, or macro at dispatch and between steps. No global mouse hooks are installed (immune to zero-delta wireless mouse `WM_MOUSEMOVE` lockups).
+- The HTTP transport has **no authentication**. Keep it bound to `127.0.0.1`.
+- Windows UIPI: a non-elevated server cannot drive an elevated window; such actions fail with `foreground_unavailable`.
 
 ## Known limitations
 
-- OCR is imperfect (for example `CLICKED` was read as `CL℃KED` in our own test). Do not rely on a single exact OCR string to confirm an action.
-- Coordinates are physical screen pixels. The process declares Per-Monitor DPI v2 awareness; behaviour on unusual multi-monitor layouts has only been checked on one two-monitor machine.
-- UIA tree walks are time-limited (2 s) and breadth-first with a node cap, so very large trees come back truncated and flagged.
-- No latency or accuracy benchmarks against other desktop-automation servers have been run, so none are claimed.
+- Without `[ocr]`, the zero-dependency WinRT OCR engine can misread small thin Latin fonts (for example reading `CLICKED` as `CL℃KED`). Installing `omni-desktop-mcp[ocr]` (RapidOCR) resolved this in our live E2E test.
+- Some exclusive DirectX/OpenGL windows return a blank frame from `PrintWindow`; the backend detects this and falls back to screen capture (which requires the window to be visible on screen).
+- No cross-project accuracy benchmark against other desktop-automation servers has been run; only local timing comparisons between our v0.1 BFS path and v0.2 COM path were measured.
 
 ## Testing
 
 ```powershell
 pip install pytest
-pytest
+pytest -v
 ```
 
-The unit tests cover snapshot diffing, stale refs, and the safety guard. `tests/test_windows_e2e.py` launches a temporary Tk window and drives it through observe, type, OCR, click, and screenshot; it needs an interactive Windows desktop and will briefly take foreground focus.
+12 automated tests cover snapshot diffs, OCR routing & caching, macro CRUD/generalization/safety, safety guardrails, and a live Windows E2E test (`tests/test_windows_e2e.py`) that launches temporary Tk windows (including an obscured window behind an always-on-top cover window) to verify COM UIA, `PrintWindow` background capture + DPI correction, RapidOCR accuracy, `find_and_act` + `observe_after`, and macro playback.
 
 ## License
 

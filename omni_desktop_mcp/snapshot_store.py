@@ -105,6 +105,14 @@ class SnapshotStore:
 
         return DiffReport(added=added, changed=changed, removed=removed, unchanged_count=unchanged)
 
+    @staticmethod
+    def ocr_changed(prev: Snapshot | None, curr: Snapshot) -> bool:
+        if prev is None:
+            return True
+        prev_sig = [(o.text, o.rect.x // 8, o.rect.y // 8) for o in prev.ocr_items.values()]
+        curr_sig = [(o.text, o.rect.x // 8, o.rect.y // 8) for o in curr.ocr_items.values()]
+        return prev_sig != curr_sig
+
     def get(self, snapshot_id: str) -> Snapshot | None:
         snap = self._snapshots.get(snapshot_id)
         if snap is None:

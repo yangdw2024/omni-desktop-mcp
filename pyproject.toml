@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omni-desktop-mcp"
-version = "0.1.0"
-description = "Desktop automation MCP server: compact UIA tree diffs, native Windows OCR (Chinese + English), background-first input delivery, and safety guardrails. Windows is the supported platform; macOS and Linux backends are experimental stubs."
+version = "0.2.0"
+description = "High-efficiency desktop automation MCP server: COM UIA CacheRequest diffs, background PrintWindow capture, dual RapidOCR + WinRT OCR, one-shot find_and_act, parameterized macro playbooks, and safety guardrails. Windows is supported; macOS and Linux backends are experimental stubs."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -29,6 +29,13 @@ dependencies = [
     "pillow>=10.0",
     "uiautomation>=2.0; sys_platform == 'win32'",
     "pywin32>=306; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+ocr = [
+    "rapidocr>=2.0; python_version >= '3.13'",
+    "onnxruntime>=1.19; python_version >= '3.13'",
+    "rapidocr-onnxruntime>=1.4.0,<2; python_version < '3.13'",
 ]
 
 [project.urls]
