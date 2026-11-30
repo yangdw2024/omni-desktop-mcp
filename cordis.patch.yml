@@ -1,4 +1,7 @@
 - insert:
+    - id: omni-desktop-ui
+      name: '@yangdw2024/omni-desktop-mcp'
+      config: {}
     - id: omni-desktop-mcp
       name: '@deepseek-ai/dsh-mcp-client'
       config:

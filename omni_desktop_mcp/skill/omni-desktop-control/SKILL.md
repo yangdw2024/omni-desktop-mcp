@@ -1,53 +1,51 @@
 ---
 name: omni-desktop-control
 slug: omni-desktop-control
-version: 0.2.0
+version: 0.3.0
 displayName: Omni Desktop Control (Windows MCP)
-summary: "High-efficiency Windows desktop GUI automation via Omni-Desktop-MCP: fast COM UIA diffs, background PrintWindow capture, dual RapidOCR + WinRT OCR, one-shot find_and_act + observe_after, and reusable parameterized macro playbooks."
-description: "High-efficiency desktop GUI automation through the Omni-Desktop-MCP server (desktop_observe, desktop_act, desktop_status). Use when you must operate or inspect a native desktop application that has no CLI, API, or dedicated skill, using fast COM UIA trees, background PrintWindow capture, dual RapidOCR/WinRT OCR, one-shot find_and_act, and macro playbooks."
-tags: [desktop-automation, computer-use, mcp, windows, uiautomation, ocr, macros]
+summary: "Industrial Windows desktop GUI automation via Omni-Desktop-MCP: fast COM UIA diffs, PrintWindow background capture, dual RapidOCR+WinRT OCR, OpenCV icon template matching, SoM grid, wait_until_stable, Macro v2 conditional playbooks, CF_HDROP rich clipboard, HTTP Bearer auth, and JSONL audit logs."
+description: "Industrial desktop GUI automation through the Omni-Desktop-MCP server (desktop_observe, desktop_act, desktop_status). Use when you must operate or inspect a native desktop application that has no CLI, API, or dedicated skill, using COM UIA trees, PrintWindow capture, dual OCR, OpenCV icon templates, SoM grid, Macro v2 playbooks, and rich clipboard."
+tags: [desktop-automation, computer-use, mcp, windows, uiautomation, ocr, macros, vision]
 license: MIT
 homepage: https://github.com/yangdw2024/omni-desktop-mcp
 ---
 
-# Omni-Desktop Control (v0.2)
+# Omni-Desktop Control (v0.3)
 
 ## Setup (if `desktop_observe` is not yet registered)
 
 Install the backing MCP server from PyPI (Windows 10/11, Python 3.10+):
 
 ```powershell
-pip install omni-desktop-mcp          # core (zero-dependency WinRT OCR)
-pip install "omni-desktop-mcp[ocr]"   # recommended: adds high-accuracy offline RapidOCR
-omni-desktop-mcp-install              # dry-run preview of detected clients
-omni-desktop-mcp-install --apply      # registers with Antigravity / Codex / Trae CN (creates .bak backups)
+pip install omni-desktop-mcp           # core (zero-dependency WinRT OCR)
+pip install "omni-desktop-mcp[full]"   # recommended: adds RapidOCR + OpenCV template matching
+omni-desktop-mcp-install               # dry-run preview of detected clients
+omni-desktop-mcp-install --apply       # registers with Antigravity / Codex / Trae CN (creates .bak backups)
 ```
 
-Or mount `python -m omni_desktop_mcp` over MCP `stdio` (or `omni-desktop-mcp --http --host 127.0.0.1 --port 8765` for local Streamable HTTP). Source & DSH bundle: https://github.com/yangdw2024/omni-desktop-mcp
+For **DeepSeek Harness (DSH)**, install the npm bundle `@yangdw2024/omni-desktop-mcp` (requires `pip install "omni-desktop-mcp[full]"`).
+For secure remote / Tailscale Streamable HTTP:
+```powershell
+omni-desktop-mcp --http --host 0.0.0.0 --port 8765 --token YOUR_SECRET --allow-ips 127.0.0.1,100.64.0.0/10
+```
 
 ## Prefer an API when one exists
 
-Before clicking pixels, check whether the target application has a scriptable interface or a dedicated skill or MCP server (for example COM automation for Origin or Visio, an application-specific MCP, a CLI, or a file format you can edit directly). Those are faster and repeatable. Use the desktop tools for GUIs with no such path, for confirmation dialogs, and for checking what is actually on screen.
+Before clicking pixels, check whether the target application has a scriptable interface or a dedicated skill or MCP server (for example COM automation for Origin or Visio, an application-specific MCP, a CLI, or a file format you can edit directly). Use desktop automation for GUIs without an API, confirmation dialogs, and visual verification.
 
-## Fast Workflow Rules (Minimize LLM Round-Trips)
+## Industrial Workflow Rules
 
-1. **Use `find_and_act` + `observe_after="diff"` instead of separate observe → act → observe turns**:
-   - Example: `desktop_act(action="find_and_act", window="Origin", query="Export", sub_action="click", observe_after="diff")`
-   - Internally searches fast COM UIA elements first and automatically falls back to background `PrintWindow` + OCR (`RapidOCR` if installed, else `WinRT`) on custom-drawn apps.
-2. **Use `action="batch"` for known multi-step sequences**:
-   - Executes all steps server-side in a single tool call, stops on first error, and reports completed step indices.
-3. **Turn repetitive workflows into parameterized Macro Playbooks**:
-   - Save once: `desktop_act(action="macro_save", macro_name="origin_export", steps=[...])` with `{{param}}` placeholders (or record live via `macro_record_start` → actions → `macro_record_stop`, which automatically generalizes transient `[w1:eN]` refs into semantic `find_and_act` steps).
-   - Replay in 1 call: `desktop_act(action="macro_run", macro_name="origin_export", vars={"output_path": "..."}, observe_after="ocr")` (use `dry_run=true` to preview expanded steps).
-   - List saved macros: `desktop_status(command="macros")`.
-4. **Inspect obscured background windows without stealing focus**:
-   - `desktop_observe(mode="ocr" | "hybrid" | "screenshot", window="w2", background_capture=true)` uses Win32 `PrintWindow(PW_RENDERFULLCONTENT)` with automatic DPI-unaware scaling correction and black-frame fallback.
-   - Identical frames hit the built-in frame-hash micro-cache (~1–2 ms).
-
-## Error handling
-
-- `stale_snapshot`, `stale_element_token`, `unknown_ref`: the UI changed or the ref expired. Call `desktop_observe` again or switch to `find_and_act`.
-- `repeat_suppressed`: the same action was repeated within 5 s with no observed UI/OCR change. Observe, or adjust target/delivery.
-- `blocked_dangerous_hotkey`, `blocked_protected_window`: blocked by default (`Ctrl+Alt+Del`, `Win+L`, `Shift+Del`, `Alt+F4`, closing system or harness windows) — enforced inside `batch` and `macro_run` as well. Pass `allow_dangerous=true` only when the user explicitly requests it.
-- `foreground_unavailable`: Windows refused to focus the window, often because the target runs elevated and the server does not.
-- Holding `Esc` aborts the current action, drag, batch, or macro between steps.
+1. **One-shot semantic & template actions**:
+   - Text/UIA controls: `desktop_act(action="find_and_act", window="Origin", query="Export", sub_action="click", observe_after="diff")`
+   - Icon-only toolbars (no text, no UIA name): save once with `capture_template(region=..., template_name="export_icon")`, then click with `find_and_act(window="...", template_path="export_icon", threshold=0.82)` (~15–40 ms, 0 vision tokens).
+   - Pure canvas / unknown layout: `desktop_observe(mode="screenshot", grid=true)` overlays an `A1..H6` Set-of-Mark grid, then click with `desktop_act(action="click", target="grid:C4")`. Use `zoom_scale=2.0` with `region` for tiny controls.
+2. **Wait for renders instead of sleeping blindly**:
+   - `desktop_act(action="wait_until_stable", window="...", stable_ms=800, timeout_sec=15)` polls background `PrintWindow` frame hashes until rendering finishes.
+3. **Rich clipboard file & image transfer (`CF_HDROP` / `CF_DIB`)**:
+   - Put multiple files onto the system clipboard with `desktop_act(action="clipboard", clipboard_op="set_files", files=[...])`, then paste with `hotkey(["ctrl", "v"])` into WeChat, Explorer, Origin, or Blender — skipping file-picker dialogs.
+4. **Macro v2 Playbooks (conditions, retries, error tolerance)**:
+   - Steps inside `macro_save` / `batch` support `condition` (`exists_window`, `exists_query`, `not_exists_query`), `retries` + `retry_delay_ms`, and `on_error: "stop" | "continue"`, plus `{{var}}` placeholders and `dry_run=true`.
+   - Record live flows via `macro_record_start` → actions → `macro_record_stop` (transient refs auto-generalize to semantic `find_and_act`).
+5. **Audit & safety**:
+   - Inspect recent operations and metrics via `desktop_status(command="audit")` (rotating JSONL under `~/.omni-desktop/audit/actions.jsonl`; typed text is length-masked, never logged raw).
+   - Dangerous hotkeys (`Ctrl+Alt+Del`, `Win+L`, `Shift+Del`, `Alt+F4`) and closing protected windows remain blocked unless `allow_dangerous=true` is explicitly authorized. Holding `Esc` aborts between steps.

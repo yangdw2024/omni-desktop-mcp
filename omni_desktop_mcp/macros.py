@@ -1,4 +1,4 @@
-"""Parameterized macro playbook storage, recording generalization, and template rendering."""
+"""Parameterized Macro v2 playbook storage, recording generalization, conditional evaluation, and template rendering."""
 
 from __future__ import annotations
 
@@ -106,13 +106,11 @@ class MacroRecorder:
     ) -> None:
         if not self._active:
             return
-        # Never record meta/macro management actions
         if action.startswith("macro_") or action == "batch":
             return
 
         win_selector = window.process_name or window.title if window else None
 
-        # Generalize ref-based actions (w1:e5 / w1:o2) into semantic find_and_act steps
         if action in {"click", "double_click", "right_click", "type", "scroll"}:
             if element is not None and element.name.strip():
                 step: dict[str, Any] = {
@@ -148,13 +146,14 @@ class MacroRecorder:
                 self._steps.append(step)
                 return
 
-        # Keep clean copy of non-ref actions
         clean: dict[str, Any] = {"action": action}
         for key in (
             "sub_action",
             "query",
             "control_type",
             "match_index",
+            "template_path",
+            "threshold",
             "target",
             "text",
             "clear_first",
@@ -168,18 +167,22 @@ class MacroRecorder:
             "command",
             "args",
             "timeout_sec",
+            "stable_ms",
             "delivery",
+            "clipboard_op",
+            "files",
+            "image_path",
         ):
             val = raw_params.get(key)
             if val is not None and val != "" and val is not False:
                 clean[key] = val
-        if win_selector and "window" not in clean and action not in {"launch_app"}:
+        if win_selector and "window" not in clean and action not in {"launch_app", "clipboard"}:
             clean["window"] = win_selector
         self._steps.append(clean)
 
 
 class MacroStore:
-    """Persists named JSON macro playbooks under ~/.omni-desktop/macros/."""
+    """Persists named JSON Macro v2 playbooks (supports condition, retries, on_error) under ~/.omni-desktop/macros/."""
 
     def __init__(self, directory: Path | None = None) -> None:
         self._dir = directory or default_macro_dir()
@@ -204,10 +207,15 @@ class MacroStore:
             raise ValueError("invalid_macro_steps: steps must be a non-empty list.")
         detected = extract_placeholders(steps)
         merged_params = list(dict.fromkeys(list(params or []) + detected))
+        has_v2 = any(
+            any(k in st for k in ("condition", "retries", "on_error"))
+            or st.get("action") in {"wait_until_stable", "clipboard", "capture_template"}
+            for st in steps
+        )
         doc = {
             "name": safe,
             "description": description.strip(),
-            "version": 1,
+            "version": 2 if has_v2 else 1,
             "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "params": merged_params,
             "steps": steps,
@@ -240,6 +248,7 @@ class MacroStore:
                 out.append(
                     {
                         "name": doc.get("name", p.stem),
+                        "version": doc.get("version", 1),
                         "description": doc.get("description", ""),
                         "params": doc.get("params", []),
                         "step_count": len(doc.get("steps", [])),

@@ -145,6 +145,9 @@ class Snapshot:
     dpi_scale: float = 1.0
     screen_size: tuple[int, int] = (1920, 1080)
     note: str = ""
+    capture_origin: Rect | None = None
+    grid_cols: int = 8
+    grid_rows: int = 6
 
 
 @dataclass

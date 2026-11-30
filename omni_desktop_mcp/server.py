@@ -1,4 +1,4 @@
-"""Omni-Desktop-MCP Server: 3 stable tools (desktop_observe, desktop_act, desktop_status)."""
+"""Omni-Desktop-MCP Server v0.3.0: 3 stable tools (desktop_observe, desktop_act, desktop_status)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import re
+import sys
 import time
 from pathlib import Path
 from typing import Any, Literal
@@ -16,8 +17,20 @@ import mcp.types as types
 from mcp.server.mcpserver import MCPServer
 
 from omni_desktop_mcp import __version__
+from omni_desktop_mcp.audit import AuditLogger
+from omni_desktop_mcp.auth import resolve_http_auth_config, wrap_asgi_with_auth
 from omni_desktop_mcp.backends import create_backend
 from omni_desktop_mcp.backends.base import DesktopBackend
+from omni_desktop_mcp.backends.clipboard import clipboard_op
+from omni_desktop_mcp.backends.ocr import compute_frame_hash
+from omni_desktop_mcp.backends.vision import (
+    GRID_REF_RE,
+    draw_som_grid,
+    match_template_multiscale,
+    resolve_grid_point,
+    resolve_template_path,
+    save_template_crop,
+)
 from omni_desktop_mcp.macros import MacroRecorder, MacroStore, render_steps
 from omni_desktop_mcp.models import ActionResult, ElementNode, OcrItem, Rect, Snapshot, WindowInfo
 from omni_desktop_mcp.safety import SafetyGuard
@@ -33,7 +46,6 @@ def _compact_norm(s: str) -> str:
 
 
 def _match_score(needle: str, candidate: str) -> int:
-    """Return match priority (3=exact, 2=substring/compact, 1=regex, 0=none)."""
     if not candidate:
         return 0
     nl = needle.strip().lower()
@@ -55,17 +67,21 @@ def _match_score(needle: str, candidate: str) -> int:
 
 
 class OmniDesktopController:
-    """Orchestrates observation, snapshot tracking, semantic find_and_act, macro playbooks, and safety guardrails."""
+    """Orchestrates observation, visual/UIA grounding, Macro v2, clipboard, audit, and safety guardrails."""
 
     def __init__(
         self,
         backend: DesktopBackend | None = None,
         macro_dir: Path | None = None,
+        audit_dir: Path | None = None,
+        template_dir: Path | None = None,
     ) -> None:
         self.backend = backend or create_backend()
         self.store = SnapshotStore()
         self.guard = SafetyGuard()
         self.macros = MacroStore(directory=macro_dir)
+        self.audit = AuditLogger(directory=audit_dir)
+        self.template_dir = template_dir
         self.recorder = MacroRecorder()
 
     def _assign_ref(self, win: WindowInfo) -> WindowInfo:
@@ -78,36 +94,65 @@ class OmniDesktopController:
         origin: Rect,
         elements: list[ElementNode] | None = None,
         ocr_items: list[OcrItem] | None = None,
+        template_hits: list[dict[str, Any]] | None = None,
+        grid: bool = False,
+        grid_cols: int = 8,
+        grid_rows: int = 6,
+        zoom_scale: float = 1.0,
     ) -> tuple[str, tuple[int, int], float]:
         canvas = img.copy()
-        if elements or ocr_items:
+        if zoom_scale > 1.0 and max(canvas.width, canvas.height) <= 960:
+            z = min(3.0, zoom_scale)
+            canvas = canvas.resize(
+                (int(round(canvas.width * z)), int(round(canvas.height * z))),
+                Image.Resampling.LANCZOS,
+            )
+            eff_zoom = z
+        else:
+            eff_zoom = 1.0
+
+        if elements or ocr_items or template_hits:
             draw = ImageDraw.Draw(canvas)
             for el in (elements or [])[:60]:
-                x1 = el.rect.x - origin.x
-                y1 = el.rect.y - origin.y
-                x2 = el.rect.right - origin.x
-                y2 = el.rect.bottom - origin.y
+                x1 = int((el.rect.x - origin.x) * eff_zoom)
+                y1 = int((el.rect.y - origin.y) * eff_zoom)
+                x2 = int((el.rect.right - origin.x) * eff_zoom)
+                y2 = int((el.rect.bottom - origin.y) * eff_zoom)
                 if x2 > 0 and y2 > 0 and x1 < canvas.width and y1 < canvas.height:
                     draw.rectangle([x1, y1, x2, y2], outline=(24, 144, 255), width=2)
                     tag = el.ref.split(":")[-1]
                     draw.rectangle([x1, max(0, y1 - 14), x1 + len(tag) * 7 + 6, max(14, y1)], fill=(24, 144, 255))
                     draw.text((x1 + 3, max(0, y1 - 13)), tag, fill=(255, 255, 255))
             for item in (ocr_items or [])[:60]:
-                x1 = item.rect.x - origin.x
-                y1 = item.rect.y - origin.y
-                x2 = item.rect.right - origin.x
-                y2 = item.rect.bottom - origin.y
+                x1 = int((item.rect.x - origin.x) * eff_zoom)
+                y1 = int((item.rect.y - origin.y) * eff_zoom)
+                x2 = int((item.rect.right - origin.x) * eff_zoom)
+                y2 = int((item.rect.bottom - origin.y) * eff_zoom)
                 if x2 > 0 and y2 > 0 and x1 < canvas.width and y1 < canvas.height:
                     draw.rectangle([x1, y1, x2, y2], outline=(250, 140, 22), width=2)
                     tag = item.ref.split(":")[-1]
                     draw.rectangle([x1, max(0, y1 - 14), x1 + len(tag) * 7 + 6, max(14, y1)], fill=(250, 140, 22))
                     draw.text((x1 + 3, max(0, y1 - 13)), tag, fill=(255, 255, 255))
+            for hit in (template_hits or [])[:12]:
+                x1 = int((hit["x"] - origin.x) * eff_zoom)
+                y1 = int((hit["y"] - origin.y) * eff_zoom)
+                x2 = int((hit["x"] + hit["w"] - origin.x) * eff_zoom)
+                y2 = int((hit["y"] + hit["h"] - origin.y) * eff_zoom)
+                if x2 > 0 and y2 > 0 and x1 < canvas.width and y1 < canvas.height:
+                    draw.rectangle([x1, y1, x2, y2], outline=(46, 204, 113), width=3)
+                    tag = hit.get("ref", "t1")
+                    draw.rectangle([x1, max(0, y1 - 14), x1 + len(tag) * 7 + 6, max(14, y1)], fill=(46, 204, 113))
+                    draw.text((x1 + 3, max(0, y1 - 13)), tag, fill=(255, 255, 255))
 
-        scale = 1.0
+        if grid:
+            canvas = draw_som_grid(canvas, cols=grid_cols, rows=grid_rows)
+
+        scale = eff_zoom
         w, h = canvas.size
         if w > MAX_IMG_WIDTH or h > MAX_IMG_HEIGHT:
-            scale = min(MAX_IMG_WIDTH / w, MAX_IMG_HEIGHT / h)
-            canvas = canvas.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
+            down = min(MAX_IMG_WIDTH / w, MAX_IMG_HEIGHT / h)
+            canvas = canvas.resize((max(1, int(w * down)), max(1, int(h * down))), Image.Resampling.LANCZOS)
+            scale = round(eff_zoom * down, 4)
 
         buf = io.BytesIO()
         canvas.save(buf, format="PNG", optimize=True)
@@ -126,17 +171,38 @@ class OmniDesktopController:
         annotate: bool = True,
         background_capture: bool = True,
         region: dict[str, int] | None = None,
+        template_path: str | None = None,
+        threshold: float = 0.82,
+        grid: bool = False,
+        grid_cols: int = 8,
+        grid_rows: int = 6,
+        zoom_scale: float = 1.0,
     ) -> list[types.TextContent | types.ImageContent]:
+        t_start = time.perf_counter()
         mode = mode.strip().lower()
         if mode == "windows":
             wins = [self._assign_ref(w) for w in self.backend.list_windows()]
             lines = [f"=== WINDOWS ({len(wins)} visible, platform={self.backend.platform_name}) ==="]
             for w in wins:
                 lines.append(w.to_compact_line())
+            self.audit.record(
+                tool="desktop_observe",
+                action="windows",
+                ok=True,
+                duration_ms=(time.perf_counter() - t_start) * 1000,
+            )
             return [types.TextContent(type="text", text="\n".join(lines))]
 
         win = self.backend.resolve_window(window, self.store.resolve_window_ref)
         if win is None:
+            self.audit.record(
+                tool="desktop_observe",
+                action=mode,
+                ok=False,
+                window=str(window) if window is not None else None,
+                error_code="window_not_found",
+                duration_ms=(time.perf_counter() - t_start) * 1000,
+            )
             return [
                 types.TextContent(
                     type="text",
@@ -156,6 +222,7 @@ class OmniDesktopController:
 
         elements: list[ElementNode] = []
         ocr_items: list[OcrItem] = []
+        template_hits: list[dict[str, Any]] = []
         truncated = False
         note_parts: list[str] = []
         captured_img: Image.Image | None = None
@@ -165,7 +232,7 @@ class OmniDesktopController:
             elements, truncated, note = self.backend.inspect_ui_tree(win, max_elements=max_elements)
             if note:
                 note_parts.append(note)
-            if mode == "tree" and len(elements) == 0:
+            if mode == "tree" and len(elements) == 0 and not template_path:
                 note_parts.append("UIA returned 0 interactive controls; auto-running OCR fallback.")
                 mode_effective = "hybrid"
             else:
@@ -173,7 +240,13 @@ class OmniDesktopController:
         else:
             mode_effective = mode
 
-        if mode_effective in {"ocr", "hybrid", "screenshot"} or include_image:
+        need_capture = (
+            mode_effective in {"ocr", "hybrid", "screenshot"}
+            or include_image
+            or bool(template_path)
+            or grid
+        )
+        if need_capture:
             captured_img, captured_origin = self.backend.capture_image(
                 window=win, region=reg, background_capture=background_capture
             )
@@ -193,6 +266,17 @@ class OmniDesktopController:
                 except Exception as exc:
                     note_parts.append(f"OCR unavailable: {exc}")
 
+            if template_path:
+                try:
+                    tpath = resolve_template_path(template_path, template_dir=self.template_dir)
+                    tmpl_img = Image.open(tpath)
+                    template_hits = match_template_multiscale(
+                        captured_img, captured_origin, tmpl_img, threshold=threshold
+                    )
+                    note_parts.append(f"template={tpath.name}({len(template_hits)} hits)")
+                except Exception as exc:
+                    note_parts.append(f"template_error: {exc}")
+
         snap_id = self.store.new_snapshot_id()
         snap = Snapshot(
             snapshot_id=snap_id,
@@ -205,6 +289,9 @@ class OmniDesktopController:
             dpi_scale=win.dpi_scale,
             screen_size=self.backend.get_screen_size(),
             note="; ".join(note_parts),
+            capture_origin=captured_origin,
+            grid_cols=grid_cols,
+            grid_rows=grid_rows,
         )
         prev_snap = self.store.latest_for_handle(win.handle)
         diff_report = self.store.save(snap)
@@ -233,6 +320,27 @@ class OmniDesktopController:
             for item in ocr_items[:120]:
                 lines.append(item.to_compact_line())
 
+        if template_path:
+            lines.append(f"--- TEMPLATE_MATCHES ({len(template_hits)}) ---")
+            for hit in template_hits:
+                lines.append(
+                    f"[{hit['ref']}] rect=({hit['x']},{hit['y']},{hit['w']},{hit['h']}) score={hit['score']} scale={hit['scale']}"
+                )
+
+        if grid:
+            lines.append(
+                f"--- SOM_GRID ({grid_cols}x{grid_rows}, origin={captured_origin.to_compact()}) ---"
+            )
+            lines.append("Use target='grid:A1' .. 'grid:" + f"{chr(64 + grid_cols)}{grid_rows}' in desktop_act.")
+
+        self.audit.record(
+            tool="desktop_observe",
+            action=mode_effective,
+            ok=True,
+            window=win.process_name or win.title,
+            duration_ms=(time.perf_counter() - t_start) * 1000,
+        )
+
         out: list[types.TextContent | types.ImageContent] = []
         if (mode_effective == "screenshot" or include_image) and captured_img is not None:
             b64, img_size, scale = self._annotate_and_encode_png(
@@ -240,6 +348,11 @@ class OmniDesktopController:
                 captured_origin,
                 elements=elements if annotate else None,
                 ocr_items=ocr_items if annotate else None,
+                template_hits=template_hits if annotate else None,
+                grid=grid,
+                grid_cols=grid_cols,
+                grid_rows=grid_rows,
+                zoom_scale=zoom_scale,
             )
             lines.append(
                 f"IMAGE: {img_size[0]}x{img_size[1]} PNG (origin={captured_origin.to_compact()}, scale={scale}, coords_are_physical_screen_pixels)"
@@ -258,7 +371,6 @@ class OmniDesktopController:
         window: str | int | None,
         snapshot_id: str | None,
     ) -> tuple[WindowInfo | None, ElementNode | None, OcrItem | None, tuple[int, int] | None, str | None, str | None]:
-        """Returns (window, element, ocr_item, point, resolved_snapshot_id, error_msg)."""
         if isinstance(target, dict):
             x, y = int(target["x"]), int(target["y"])
             win = self.backend.resolve_window(window, self.store.resolve_window_ref) if window is not None else None
@@ -267,7 +379,29 @@ class OmniDesktopController:
             return win, None, None, (x, y), snapshot_id, None
 
         if isinstance(target, str) and target.strip():
-            snap, obj, err = self.store.resolve_target(target.strip(), snapshot_id=snapshot_id)
+            tstr = target.strip()
+            # Support Set-of-Mark grid:C4 references!
+            if GRID_REF_RE.fullmatch(tstr):
+                snap = self.store.get(snapshot_id) if snapshot_id else self.store.latest()
+                if snap is None and window is not None:
+                    win = self.backend.resolve_window(window, self.store.resolve_window_ref)
+                    if win:
+                        self._assign_ref(win)
+                        try:
+                            pt = resolve_grid_point(tstr, win.rect)
+                            return win, None, None, pt, None, None
+                        except ValueError as exc:
+                            return None, None, None, None, None, str(exc)
+                if snap is None:
+                    return None, None, None, None, None, "no_snapshot: call desktop_observe(grid=true) before using grid:<cell>."
+                origin = snap.capture_origin or snap.window.rect
+                try:
+                    pt = resolve_grid_point(tstr, origin, cols=snap.grid_cols, rows=snap.grid_rows)
+                except ValueError as exc:
+                    return None, None, None, None, None, str(exc)
+                return snap.window, None, None, pt, snap.snapshot_id, None
+
+            snap, obj, err = self.store.resolve_target(tstr, snapshot_id=snapshot_id)
             if err:
                 return None, None, None, None, None, err
             assert snap is not None and obj is not None
@@ -300,11 +434,18 @@ class OmniDesktopController:
         horizontal: bool,
         verify: bool,
         ocr_engine: str = "auto",
+        template_path: str | None = None,
+        threshold: float = 0.82,
     ) -> tuple[ActionResult, WindowInfo | None, ElementNode | None, OcrItem | None]:
         needle = (query or "").strip()
-        if not needle:
+        if not needle and not template_path:
             return (
-                ActionResult(ok=False, action="find_and_act", error_code="invalid_args", message="Provide 'query' for find_and_act."),
+                ActionResult(
+                    ok=False,
+                    action="find_and_act",
+                    error_code="invalid_args",
+                    message="Provide 'query' or 'template_path' for find_and_act.",
+                ),
                 None,
                 None,
                 None,
@@ -320,67 +461,93 @@ class OmniDesktopController:
             )
         self._assign_ref(win)
 
-        # Reuse recent snapshot (<3s) for this window if available, else fast UIA scan
-        snap = self.store.latest_for_handle(win.handle)
-        if snap is None or (time.monotonic() - snap.created_at) > 3.0:
-            self.observe(mode="tree", window=win.handle)
-            snap = self.store.latest_for_handle(win.handle)
-
-        # 1. Search UIA elements
-        ct_filter = (control_type or "").strip().lower()
-        uia_matches: list[tuple[int, ElementNode]] = []
-        if snap is not None:
-            for el in snap.elements.values():
-                if ct_filter and el.control_type.lower() != ct_filter:
-                    continue
-                score = max(_match_score(needle, el.name), _match_score(needle, el.automation_id))
-                if score > 0:
-                    uia_matches.append((score, el))
-        uia_matches.sort(key=lambda pair: (-pair[0], pair[1].rect.y, pair[1].rect.x))
-
         chosen_el: ElementNode | None = None
         chosen_ocr: OcrItem | None = None
+        chosen_tmpl: dict[str, Any] | None = None
         total_matches = 0
         matched_via = ""
 
-        if uia_matches:
-            total_matches = len(uia_matches)
-            idx = max(0, min(match_index, total_matches - 1))
-            chosen_el = uia_matches[idx][1]
-            matched_via = "uia"
-        else:
-            # 2. Fallback to background PrintWindow + OCR
-            self.observe(mode="ocr", window=win.handle, ocr_engine=ocr_engine, background_capture=True)
-            snap_ocr = self.store.latest_for_handle(win.handle)
-            ocr_matches: list[tuple[int, OcrItem]] = []
-            if snap_ocr is not None:
-                for item in snap_ocr.ocr_items.values():
-                    score = _match_score(needle, item.text)
-                    if score > 0:
-                        ocr_matches.append((score, item))
-            ocr_matches.sort(key=lambda pair: (-pair[0], pair[1].rect.y, pair[1].rect.x))
-            if ocr_matches:
-                total_matches = len(ocr_matches)
-                idx = max(0, min(match_index, total_matches - 1))
-                chosen_ocr = ocr_matches[idx][1]
-                matched_via = "ocr"
+        # 0. Template matching path if template_path is supplied
+        if template_path:
+            try:
+                tpath = resolve_template_path(template_path, template_dir=self.template_dir)
+                tmpl_img = Image.open(tpath)
+                img, origin = self.backend.capture_image(window=win, background_capture=True)
+                hits = match_template_multiscale(img, origin, tmpl_img, threshold=threshold)
+                if hits:
+                    total_matches = len(hits)
+                    idx = max(0, min(match_index, total_matches - 1))
+                    chosen_tmpl = hits[idx]
+                    matched_via = "template"
+            except Exception as exc:
+                return (
+                    ActionResult(ok=False, action="find_and_act", error_code="template_error", message=str(exc)),
+                    win,
+                    None,
+                    None,
+                )
 
-        if chosen_el is None and chosen_ocr is None:
+        # 1. UIA + OCR query lookup
+        if chosen_tmpl is None and needle:
+            snap = self.store.latest_for_handle(win.handle)
+            if snap is None or (time.monotonic() - snap.created_at) > 3.0:
+                self.observe(mode="tree", window=win.handle)
+                snap = self.store.latest_for_handle(win.handle)
+
+            ct_filter = (control_type or "").strip().lower()
+            uia_matches: list[tuple[int, ElementNode]] = []
+            if snap is not None:
+                for el in snap.elements.values():
+                    if ct_filter and el.control_type.lower() != ct_filter:
+                        continue
+                    score = max(_match_score(needle, el.name), _match_score(needle, el.automation_id))
+                    if score > 0:
+                        uia_matches.append((score, el))
+            uia_matches.sort(key=lambda pair: (-pair[0], pair[1].rect.y, pair[1].rect.x))
+
+            if uia_matches:
+                total_matches = len(uia_matches)
+                idx = max(0, min(match_index, total_matches - 1))
+                chosen_el = uia_matches[idx][1]
+                matched_via = "uia"
+            else:
+                self.observe(mode="ocr", window=win.handle, ocr_engine=ocr_engine, background_capture=True)
+                snap_ocr = self.store.latest_for_handle(win.handle)
+                ocr_matches: list[tuple[int, OcrItem]] = []
+                if snap_ocr is not None:
+                    for item in snap_ocr.ocr_items.values():
+                        score = _match_score(needle, item.text)
+                        if score > 0:
+                            ocr_matches.append((score, item))
+                ocr_matches.sort(key=lambda pair: (-pair[0], pair[1].rect.y, pair[1].rect.x))
+                if ocr_matches:
+                    total_matches = len(ocr_matches)
+                    idx = max(0, min(match_index, total_matches - 1))
+                    chosen_ocr = ocr_matches[idx][1]
+                    matched_via = "ocr"
+
+        if chosen_el is None and chosen_ocr is None and chosen_tmpl is None:
+            desc = template_path or needle
             return (
                 ActionResult(
                     ok=False,
                     action="find_and_act",
                     error_code="target_not_found",
-                    message=f"Could not find UIA element or OCR text matching '{needle}' in [{win.ref}] '{win.title}'.",
+                    message=f"Could not find UIA element, OCR text, or template matching '{desc}' in [{win.ref}] '{win.title}'.",
                 ),
                 win,
                 None,
                 None,
             )
 
-        pt = chosen_el.rect.center if chosen_el is not None else chosen_ocr.rect.center  # type: ignore[union-attr]
-        sub = sub_action.strip().lower()
+        if chosen_tmpl is not None:
+            pt = (chosen_tmpl["x"] + chosen_tmpl["w"] // 2, chosen_tmpl["y"] + chosen_tmpl["h"] // 2)
+        elif chosen_el is not None:
+            pt = chosen_el.rect.center
+        else:
+            pt = chosen_ocr.rect.center  # type: ignore[union-attr]
 
+        sub = sub_action.strip().lower()
         if sub in {"click", "double_click", "right_click"}:
             button = "right" if sub == "right_click" else "left"
             clicks = 2 if sub == "double_click" else 1
@@ -407,12 +574,84 @@ class OmniDesktopController:
             )
 
         res.details["matched_via"] = matched_via
-        res.details["matched_ref"] = chosen_el.ref if chosen_el is not None else chosen_ocr.ref  # type: ignore[union-attr]
-        res.details["matched_label"] = chosen_el.name if chosen_el is not None else chosen_ocr.text  # type: ignore[union-attr]
+        if chosen_tmpl is not None:
+            res.details["matched_ref"] = chosen_tmpl["ref"]
+            res.details["template_score"] = chosen_tmpl["score"]
+        else:
+            res.details["matched_ref"] = chosen_el.ref if chosen_el is not None else chosen_ocr.ref  # type: ignore[union-attr]
+            res.details["matched_label"] = chosen_el.name if chosen_el is not None else chosen_ocr.text  # type: ignore[union-attr]
         if total_matches > 1:
             res.details["total_matches"] = total_matches
             res.details["match_index_used"] = max(0, min(match_index, total_matches - 1))
         return res, win, chosen_el, chosen_ocr
+
+    def _eval_condition(self, cond: dict[str, Any]) -> bool:
+        """Evaluate Macro v2 step condition: exists_window | exists_query | not_exists_query."""
+        if "exists_window" in cond:
+            needle = str(cond["exists_window"]).lower()
+            return any(needle in w.title.lower() or needle in w.process_name.lower() for w in self.backend.list_windows())
+
+        if "exists_query" in cond or "not_exists_query" in cond:
+            want_present = "exists_query" in cond
+            needle = str(cond["exists_query"] if want_present else cond["not_exists_query"])
+            win = self.backend.resolve_window(cond.get("window"), self.store.resolve_window_ref)
+            found = False
+            if win is not None:
+                self._assign_ref(win)
+                els, _, _ = self.backend.inspect_ui_tree(win, max_elements=100, timeout_sec=1.5)
+                found = any(max(_match_score(needle, e.name), _match_score(needle, e.value)) > 0 for e in els)
+                if not found and not win.is_minimized:
+                    try:
+                        img, origin = self.backend.capture_image(window=win, background_capture=True)
+                        ocr_items = self.backend.run_ocr(img, origin, win.ref, engine="auto")
+                        found = any(_match_score(needle, o.text) > 0 for o in ocr_items)
+                    except Exception:
+                        pass
+            return found if want_present else (not found)
+
+        return True
+
+    def _run_step_with_v2_controls(self, step: dict[str, Any], **overrides: Any) -> tuple[ActionResult, str]:
+        """Execute a Macro v2 / Batch step supporting condition, retries, retry_delay_ms, and on_error."""
+        cond = step.get("condition")
+        if isinstance(cond, dict) and cond:
+            if not self._eval_condition(cond):
+                return ActionResult(ok=True, action=str(step.get("action")), delivery_used="none", message="Condition false; skipped."), "skipped"
+
+        retries = max(0, int(step.get("retries", 0)))
+        delay_ms = max(50, int(step.get("retry_delay_ms", 300)))
+        on_error = str(step.get("on_error", "stop")).strip().lower()
+
+        clean_step = {
+            k: v
+            for k, v in step.items()
+            if k not in {"condition", "retries", "retry_delay_ms", "on_error"}
+        }
+        for k, v in overrides.items():
+            clean_step.setdefault(k, v)
+
+        last_res: ActionResult | None = None
+        for attempt in range(retries + 1):
+            if attempt > 0:
+                self.guard.reset()
+            last_res = self.act(**clean_step)
+            if last_res.ok or last_res.error_code in {"blocked_dangerous_hotkey", "blocked_protected_window", "emergency_stop"}:
+                break
+            if attempt < retries:
+                time.sleep(delay_ms / 1000.0)
+
+        assert last_res is not None
+        if not last_res.ok and on_error == "continue":
+            return (
+                ActionResult(
+                    ok=True,
+                    action=last_res.action,
+                    delivery_used=last_res.delivery_used,
+                    message=f"Continued after error ({last_res.error_code}): {last_res.message}",
+                ),
+                f"ignored_error:{last_res.error_code}",
+            )
+        return last_res, ("OK" if last_res.ok else (last_res.error_code or "failed"))
 
     def act(
         self,
@@ -438,6 +677,14 @@ class OmniDesktopController:
         match_index: int = 0,
         sub_action: str = "click",
         timeout_sec: float = 10.0,
+        stable_ms: int = 800,
+        region: dict[str, int] | None = None,
+        template_path: str | None = None,
+        template_name: str | None = None,
+        threshold: float = 0.82,
+        clipboard_op_name: str | None = None,
+        files: list[str] | None = None,
+        image_path: str | None = None,
         steps: list[dict[str, Any]] | None = None,
         verify: bool = True,
         allow_dangerous: bool = False,
@@ -447,6 +694,106 @@ class OmniDesktopController:
         vars: dict[str, Any] | None = None,
         dry_run: bool = False,
         ocr_engine: str = "auto",
+        _audit_root: bool = True,
+    ) -> ActionResult:
+        t0 = time.perf_counter()
+        res = self._act_impl(
+            action=action,
+            target=target,
+            window=window,
+            snapshot_id=snapshot_id,
+            delivery=delivery,
+            restore_focus=restore_focus,
+            text=text,
+            clear_first=clear_first,
+            keys=keys,
+            key=key,
+            delta=delta,
+            horizontal=horizontal,
+            to=to,
+            duration_ms=duration_ms,
+            state=state,
+            command=command,
+            args=args,
+            query=query,
+            control_type=control_type,
+            match_index=match_index,
+            sub_action=sub_action,
+            timeout_sec=timeout_sec,
+            stable_ms=stable_ms,
+            region=region,
+            template_path=template_path,
+            template_name=template_name,
+            threshold=threshold,
+            clipboard_op_name=clipboard_op_name,
+            files=files,
+            image_path=image_path,
+            steps=steps,
+            verify=verify,
+            allow_dangerous=allow_dangerous,
+            macro_name=macro_name,
+            macro_description=macro_description,
+            macro_params=macro_params,
+            vars=vars,
+            dry_run=dry_run,
+            ocr_engine=ocr_engine,
+        )
+        if _audit_root:
+            self.audit.record(
+                tool="desktop_act",
+                action=action.strip().lower(),
+                ok=res.ok,
+                delivery=res.delivery_used,
+                target=str(target)[:80] if target is not None else (query or template_path or macro_name),
+                window=str(window) if window is not None else None,
+                error_code=res.error_code,
+                duration_ms=(time.perf_counter() - t0) * 1000,
+                text_chars=len(text) if text is not None else None,
+            )
+        return res
+
+    def _act_impl(
+        self,
+        *,
+        action: str,
+        target: str | dict[str, int] | None,
+        window: str | int | None,
+        snapshot_id: str | None,
+        delivery: str,
+        restore_focus: bool,
+        text: str | None,
+        clear_first: bool,
+        keys: list[str] | None,
+        key: str | None,
+        delta: int,
+        horizontal: bool,
+        to: dict[str, int] | None,
+        duration_ms: int,
+        state: str | None,
+        command: str | None,
+        args: list[str] | None,
+        query: str | None,
+        control_type: str | None,
+        match_index: int,
+        sub_action: str,
+        timeout_sec: float,
+        stable_ms: int,
+        region: dict[str, int] | None,
+        template_path: str | None,
+        template_name: str | None,
+        threshold: float,
+        clipboard_op_name: str | None,
+        files: list[str] | None,
+        image_path: str | None,
+        steps: list[dict[str, Any]] | None,
+        verify: bool,
+        allow_dangerous: bool,
+        macro_name: str | None,
+        macro_description: str,
+        macro_params: list[str] | None,
+        vars: dict[str, Any] | None,
+        dry_run: bool,
+        ocr_engine: str,
     ) -> ActionResult:
         act_name = action.strip().lower()
 
@@ -456,6 +803,90 @@ class OmniDesktopController:
                 action=act_name,
                 error_code="emergency_stop",
                 message="Aborted: ESC emergency stop key is currently pressed.",
+            )
+
+        # --- Rich Clipboard ---
+        if act_name == "clipboard":
+            op = clipboard_op_name or ("set_files" if files else ("set_image" if image_path else ("set_text" if text is not None else "get_text")))
+            try:
+                res = clipboard_op(op, text=text, files=files, image_path=image_path)
+            except Exception as exc:
+                return ActionResult(ok=False, action="clipboard", error_code="clipboard_error", message=str(exc))
+            if res.ok and op in {"set_text", "set_files", "set_image"}:
+                self.recorder.record_step("clipboard", {"clipboard_op": op, "text": text, "files": files, "image_path": image_path})
+            return res
+
+        # --- Capture Icon Template ---
+        if act_name == "capture_template":
+            if not template_name or not region:
+                return ActionResult(
+                    ok=False,
+                    action="capture_template",
+                    error_code="invalid_args",
+                    message="Provide 'template_name' and 'region': {x, y, width, height} (physical screen pixels).",
+                )
+            reg = Rect(int(region["x"]), int(region["y"]), int(region["width"]), int(region["height"]))
+            win = self.backend.resolve_window(window, self.store.resolve_window_ref) if window is not None else None
+            if win:
+                self._assign_ref(win)
+            img, origin = self.backend.capture_image(window=win, region=reg, background_capture=True)
+            try:
+                saved = save_template_crop(img, origin, reg, template_name, template_dir=self.template_dir)
+            except Exception as exc:
+                return ActionResult(ok=False, action="capture_template", error_code="invalid_args", message=str(exc))
+            return ActionResult(
+                ok=True,
+                action="capture_template",
+                delivery_used="background",
+                message=f"Saved template '{saved.name}' ({reg.width}x{reg.height}).",
+                details={"template_path": str(saved), "template_name": saved.stem},
+            )
+
+        # --- Wait Until Frame Stable ---
+        if act_name == "wait_until_stable":
+            win = self.backend.resolve_window(window, self.store.resolve_window_ref)
+            if win is None:
+                return ActionResult(ok=False, action="wait_until_stable", error_code="window_not_found", message=f"Could not match window '{window}'.")
+            self._assign_ref(win)
+            reg = Rect(int(region["x"]), int(region["y"]), int(region["width"]), int(region["height"])) if region else None
+            need_stable_sec = max(0.2, min(10.0, stable_ms / 1000.0))
+            deadline = time.monotonic() + max(0.5, min(60.0, timeout_sec))
+            t_start = time.monotonic()
+            prev_hash: str | None = None
+            stable_since: float | None = None
+            samples = 0
+
+            while time.monotonic() < deadline:
+                if self.backend.is_emergency_stop_pressed():
+                    return ActionResult(ok=False, action="wait_until_stable", error_code="emergency_stop", message="Aborted wait_until_stable: ESC pressed.")
+                img, _ = self.backend.capture_image(window=win, region=reg, background_capture=True)
+                cur_hash = compute_frame_hash(img)
+                samples += 1
+                now = time.monotonic()
+                if cur_hash == prev_hash:
+                    if stable_since is None:
+                        stable_since = now
+                    elif (now - stable_since) >= need_stable_sec:
+                        elapsed_ms = round((now - t_start) * 1000, 1)
+                        res = ActionResult(
+                            ok=True,
+                            action="wait_until_stable",
+                            delivery_used="background",
+                            message=f"Window [{win.ref}] stabilized for {stable_ms}ms (elapsed={elapsed_ms}ms, samples={samples}).",
+                            details={"elapsed_ms": elapsed_ms, "samples": samples},
+                        )
+                        self.recorder.record_step("wait_until_stable", {"stable_ms": stable_ms, "timeout_sec": timeout_sec}, window=win)
+                        return res
+                else:
+                    prev_hash = cur_hash
+                    stable_since = now
+                time.sleep(0.18)
+
+            return ActionResult(
+                ok=False,
+                action="wait_until_stable",
+                error_code="timeout",
+                message=f"Window [{win.ref}] did not stabilize for {stable_ms}ms within {timeout_sec}s (samples={samples}).",
             )
 
         # --- Macro management actions ---
@@ -479,12 +910,7 @@ class OmniDesktopController:
                 )
             if macro_name:
                 try:
-                    doc = self.macros.save(
-                        name=macro_name,
-                        steps=recorded,
-                        description=macro_description,
-                        params=macro_params,
-                    )
+                    doc = self.macros.save(name=macro_name, steps=recorded, description=macro_description, params=macro_params)
                 except ValueError as exc:
                     return ActionResult(ok=False, action="macro_record_stop", error_code="invalid_args", message=str(exc))
                 return ActionResult(
@@ -511,20 +937,15 @@ class OmniDesktopController:
                     message="Provide 'macro_name' and non-empty 'steps' list for macro_save.",
                 )
             try:
-                doc = self.macros.save(
-                    name=macro_name,
-                    steps=steps,
-                    description=macro_description,
-                    params=macro_params,
-                )
+                doc = self.macros.save(name=macro_name, steps=steps, description=macro_description, params=macro_params)
             except ValueError as exc:
                 return ActionResult(ok=False, action="macro_save", error_code="invalid_args", message=str(exc))
             return ActionResult(
                 ok=True,
                 action="macro_save",
                 delivery_used="none",
-                message=f"Saved macro '{doc['name']}' ({len(doc['steps'])} steps).",
-                details={"macro": doc["name"], "params": doc["params"], "path": str(self.macros.directory / f"{doc['name']}.json")},
+                message=f"Saved macro v{doc['version']} '{doc['name']}' ({len(doc['steps'])} steps).",
+                details={"macro": doc["name"], "version": doc["version"], "params": doc["params"], "path": str(self.macros.directory / f"{doc['name']}.json")},
             )
 
         if act_name == "macro_delete":
@@ -567,11 +988,13 @@ class OmniDesktopController:
                         message=f"Macro '{macro_name}' aborted at step {idx}: ESC pressed.",
                         details={"completed_steps": idx, "logs": logs},
                     )
-                step_kwargs = dict(step)
-                step_kwargs.setdefault("allow_dangerous", allow_dangerous)
-                step_kwargs.setdefault("ocr_engine", ocr_engine)
-                step_res = self.act(**step_kwargs)
-                logs.append(f"step[{idx}] {step.get('action')}: {'OK' if step_res.ok else step_res.error_code} ({step_res.delivery_used})")
+                step_res, tag = self._run_step_with_v2_controls(
+                    step,
+                    allow_dangerous=allow_dangerous,
+                    ocr_engine=ocr_engine,
+                    _audit_root=False,
+                )
+                logs.append(f"step[{idx}] {step.get('action')}: {tag} ({step_res.delivery_used})")
                 if not step_res.ok:
                     return ActionResult(
                         ok=False,
@@ -589,7 +1012,7 @@ class OmniDesktopController:
                 details={"logs": logs},
             )
 
-        # --- Batch execution ---
+        # --- Batch execution (also supports v2 condition/retries/on_error!) ---
         if act_name == "batch":
             if not steps:
                 return ActionResult(ok=False, action="batch", error_code="invalid_args", message="Provide non-empty 'steps' list.")
@@ -603,10 +1026,13 @@ class OmniDesktopController:
                         message=f"Batch aborted at step {idx}: ESC pressed.",
                         details={"completed_steps": idx, "logs": logs},
                     )
-                step_kwargs = dict(step)
-                step_kwargs.setdefault("ocr_engine", ocr_engine)
-                res = self.act(**step_kwargs)
-                logs.append(f"step[{idx}] {step.get('action')}: {'OK' if res.ok else res.error_code} ({res.delivery_used})")
+                res, tag = self._run_step_with_v2_controls(
+                    step,
+                    allow_dangerous=allow_dangerous,
+                    ocr_engine=ocr_engine,
+                    _audit_root=False,
+                )
+                logs.append(f"step[{idx}] {step.get('action')}: {tag} ({res.delivery_used})")
                 if not res.ok:
                     return ActionResult(
                         ok=False,
@@ -624,9 +1050,9 @@ class OmniDesktopController:
                 details={"logs": logs},
             )
 
-        # --- One-shot semantic find_and_act ---
+        # --- One-shot semantic / template find_and_act ---
         if act_name == "find_and_act":
-            target_sig = f"find:{window}|{query}|{control_type}|{sub_action}"
+            target_sig = f"find:{window}|{query}|{template_path}|{control_type}|{sub_action}"
             rep_err = self.guard.check_repeat("find_and_act", target_sig, delivery, None)
             if rep_err:
                 return ActionResult(ok=False, action="find_and_act", error_code="repeat_suppressed", message=rep_err)
@@ -644,6 +1070,8 @@ class OmniDesktopController:
                 horizontal=horizontal,
                 verify=verify,
                 ocr_engine=ocr_engine,
+                template_path=template_path,
+                threshold=threshold,
             )
             if res.ok:
                 self.recorder.record_step(
@@ -651,6 +1079,8 @@ class OmniDesktopController:
                     {
                         "sub_action": sub_action,
                         "query": query,
+                        "template_path": template_path,
+                        "threshold": threshold if template_path else None,
                         "control_type": control_type,
                         "match_index": match_index if match_index else None,
                         "text": text,
@@ -664,7 +1094,6 @@ class OmniDesktopController:
                 )
             return res
 
-        # --- Launch app ---
         if act_name == "launch_app":
             if not command:
                 return ActionResult(ok=False, action="launch_app", error_code="invalid_args", message="Missing 'command' for launch_app.")
@@ -673,7 +1102,6 @@ class OmniDesktopController:
                 self.recorder.record_step("launch_app", {"command": command, "args": args})
             return res
 
-        # --- Wait for window / UIA element / OCR text ---
         if act_name == "wait_for":
             needle = (query or text or "").strip()
             if not needle:
@@ -700,7 +1128,6 @@ class OmniDesktopController:
                             res = ActionResult(ok=True, action="wait_for", delivery_used="background", message=f"Matched UI element: {el.to_compact_line()}")
                             self.recorder.record_step("wait_for", {"query": needle, "timeout_sec": timeout_sec}, window=win)
                             return res
-                    # OCR fallback on every 2nd poll if UIA did not match (helps self-drawn apps)
                     if iteration % 2 == 1 and not win.is_minimized:
                         try:
                             img, origin = self.backend.capture_image(window=win, background_capture=True)
@@ -716,7 +1143,6 @@ class OmniDesktopController:
                 time.sleep(0.4)
             return ActionResult(ok=False, action="wait_for", error_code="timeout", message=f"Timed out after {timeout_sec}s waiting for '{needle}'.")
 
-        # --- Resolve window/target ---
         win, el, ocr_item, pt, snap_id, err = self._resolve_target_for_action(target, window, snapshot_id)
         if err:
             return ActionResult(ok=False, action=act_name, error_code=err.split(":", 1)[0], message=err)
@@ -729,7 +1155,7 @@ class OmniDesktopController:
             return ActionResult(ok=False, action=act_name, error_code="repeat_suppressed", message=rep_err)
 
         raw_params = {
-            "target": target if isinstance(target, dict) else None,
+            "target": target if isinstance(target, (dict, str)) and (isinstance(target, dict) or GRID_REF_RE.fullmatch(str(target).strip())) else None,
             "text": text,
             "clear_first": clear_first,
             "keys": keys,
@@ -832,7 +1258,8 @@ class OmniDesktopController:
             message=(
                 f"Unknown action '{action}'. Supported: click, double_click, right_click, move, drag, "
                 "scroll, type, press_key, hotkey, window_focus, window_state, launch_app, wait_for, "
-                "find_and_act, batch, macro_record_start, macro_record_stop, macro_save, macro_run, macro_delete."
+                "wait_until_stable, find_and_act, capture_template, clipboard, batch, "
+                "macro_record_start, macro_record_stop, macro_save, macro_run, macro_delete."
             ),
         )
 
@@ -844,7 +1271,6 @@ class OmniDesktopController:
         background_capture: bool = True,
         **act_kwargs: Any,
     ) -> list[types.TextContent | types.ImageContent]:
-        """Run act() and optionally append a post-action observation to cut LLM round-trips in half."""
         res = self.act(**act_kwargs)
         obs_mode = (observe_after or "none").strip().lower()
         if not res.ok or obs_mode == "none":
@@ -856,7 +1282,9 @@ class OmniDesktopController:
 
         obs_window = act_kwargs.get("window")
         if obs_window is None and isinstance(act_kwargs.get("target"), str) and ":" in act_kwargs["target"]:
-            obs_window = act_kwargs["target"].split(":", 1)[0]
+            cand_prefix = act_kwargs["target"].split(":", 1)[0]
+            if cand_prefix.lower() != "grid":
+                obs_window = cand_prefix
 
         use_diff = obs_mode == "diff"
         real_mode = "tree" if use_diff else obs_mode
@@ -869,7 +1297,6 @@ class OmniDesktopController:
             ocr_engine=ocr_eng,
             background_capture=background_capture,
         )
-        # Merge text blocks cleanly, preserve ImageContent if screenshot
         first_text = res.to_text()
         out: list[types.TextContent | types.ImageContent] = []
         if obs_blocks and obs_blocks[0].type == "text":
@@ -904,7 +1331,11 @@ class OmniDesktopController:
                 ensure_ascii=False,
                 indent=2,
             )
+        if cmd == "audit":
+            return json.dumps(self.audit.recent(limit=20), ensure_ascii=False, indent=2)
+
         macro_list = self.macros.list_macros()
+        audit_summary = self.audit.recent(limit=5)
         payload = {
             "version": __version__,
             "backend": self.backend.health(),
@@ -914,22 +1345,28 @@ class OmniDesktopController:
                 "recording": self.recorder.is_recording,
                 "directory": str(self.macros.directory),
             },
+            "audit": {
+                "log_path": audit_summary["log_path"],
+                "total": audit_summary["total"],
+                "ok_count": audit_summary["ok_count"],
+                "error_count": audit_summary["error_count"],
+            },
             "safety": self.guard.describe_policy(),
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
-def build_mcp_server() -> MCPServer:
-    controller = OmniDesktopController()
+def build_mcp_server(controller: OmniDesktopController | None = None) -> MCPServer:
+    ctrl = controller or OmniDesktopController()
     server = MCPServer(
         name="omni-desktop-mcp",
         version=__version__,
         instructions=(
-            "High-efficiency desktop automation with 3 stable tools: desktop_observe, desktop_act, desktop_status. "
+            "Industrial desktop automation with 3 stable tools: desktop_observe, desktop_act, desktop_status. "
             "Minimize round-trips: use desktop_act(action='find_and_act', window=..., query=..., observe_after='diff') "
-            "or action='batch' to execute multi-step workflows in a single tool call, and save repetitive workflows as macros "
-            "(macro_save / macro_run). On Windows, background PrintWindow capture lets you observe obscured windows without "
-            "stealing focus, and dual OCR (RapidOCR + WinRT fallback) handles custom-drawn apps (Origin, MolForge, Blender, DaVinci). "
+            "or action='batch' / Macro v2 playbooks (macro_save / macro_run with condition/retries/on_error). "
+            "For icon-only toolbars use template_path or grid=true ('grid:A1'); for slow renders use wait_until_stable; "
+            "for multi-file paste into apps use action='clipboard' (set_files / set_image). "
             "Always prefer a dedicated API/Skill (Origin COM, MolForge workbench, Visio COM) when one exists."
         ),
     )
@@ -937,10 +1374,9 @@ def build_mcp_server() -> MCPServer:
     @server.tool(
         name="desktop_observe",
         description=(
-            "Observe desktop state: list visible windows (mode='windows'), inspect fast COM UIA control tree "
-            "(mode='tree', supports incremental diff=true), run adaptive RapidOCR/WinRT OCR (mode='ocr'), "
-            "combine UIA+OCR (mode='hybrid'), or capture an annotated screenshot (mode='screenshot' or include_image=true). "
-            "Uses background PrintWindow capture by default so obscured Windows apps can be read without stealing focus."
+            "Observe desktop state: list windows (mode='windows'), fast COM UIA tree (mode='tree', diff=true), "
+            "adaptive RapidOCR/WinRT OCR (mode='ocr'), UIA+OCR (mode='hybrid'), or annotated screenshot (mode='screenshot'). "
+            "Supports background PrintWindow capture, OpenCV multi-scale template_path matching, SoM grid=true overlay, and zoom_scale."
         ),
     )
     def desktop_observe(
@@ -954,8 +1390,14 @@ def build_mcp_server() -> MCPServer:
         annotate: bool = True,
         background_capture: bool = True,
         region: dict[str, int] | None = None,
+        template_path: str | None = None,
+        threshold: float = 0.82,
+        grid: bool = False,
+        grid_cols: int = 8,
+        grid_rows: int = 6,
+        zoom_scale: float = 1.0,
     ) -> list[types.TextContent | types.ImageContent]:
-        return controller.observe(
+        return ctrl.observe(
             mode=mode,
             window=window,
             diff=diff,
@@ -966,15 +1408,20 @@ def build_mcp_server() -> MCPServer:
             annotate=annotate,
             background_capture=background_capture,
             region=region,
+            template_path=template_path,
+            threshold=threshold,
+            grid=grid,
+            grid_cols=grid_cols,
+            grid_rows=grid_rows,
+            zoom_scale=zoom_scale,
         )
 
     @server.tool(
         name="desktop_act",
         description=(
-            "Perform a desktop action using 3-tier smart hybrid delivery (L1 background UIA -> L2 foreground -> "
-            "L3 foreground-lock bypass with focus restore). Supports one-shot semantic 'find_and_act', multi-step 'batch', "
-            "post-action merged observation via observe_after='diff|tree|ocr|hybrid|screenshot', and reusable parameterized "
-            "macro playbooks (macro_record_start, macro_record_stop, macro_save, macro_run, macro_delete)."
+            "Execute desktop actions with 3-tier smart hybrid delivery, Macro v2 playbooks, wait_until_stable, "
+            "icon template_path matching, SoM grid:<cell> clicks, rich clipboard (set_files/set_image/get_text/set_text), "
+            "and merged observe_after='diff|tree|ocr|hybrid|screenshot'."
         ),
     )
     def desktop_act(
@@ -992,7 +1439,10 @@ def build_mcp_server() -> MCPServer:
             "window_state",
             "launch_app",
             "wait_for",
+            "wait_until_stable",
             "find_and_act",
+            "capture_template",
+            "clipboard",
             "batch",
             "macro_record_start",
             "macro_record_stop",
@@ -1021,6 +1471,14 @@ def build_mcp_server() -> MCPServer:
         match_index: int = 0,
         sub_action: Literal["click", "double_click", "right_click", "type", "scroll", "move"] = "click",
         timeout_sec: float = 10.0,
+        stable_ms: int = 800,
+        region: dict[str, int] | None = None,
+        template_path: str | None = None,
+        template_name: str | None = None,
+        threshold: float = 0.82,
+        clipboard_op: Literal["get_text", "set_text", "get_files", "set_files", "set_image"] | None = None,
+        files: list[str] | None = None,
+        image_path: str | None = None,
         steps: list[dict[str, Any]] | None = None,
         verify: bool = True,
         allow_dangerous: bool = False,
@@ -1034,7 +1492,7 @@ def build_mcp_server() -> MCPServer:
         vars: dict[str, Any] | None = None,
         dry_run: bool = False,
     ) -> list[types.TextContent | types.ImageContent]:
-        return controller.act_and_observe(
+        return ctrl.act_and_observe(
             observe_after=observe_after,
             settle_ms=settle_ms,
             background_capture=background_capture,
@@ -1060,6 +1518,14 @@ def build_mcp_server() -> MCPServer:
             match_index=match_index,
             sub_action=sub_action,
             timeout_sec=timeout_sec,
+            stable_ms=stable_ms,
+            region=region,
+            template_path=template_path,
+            template_name=template_name,
+            threshold=threshold,
+            clipboard_op_name=clipboard_op,
+            files=files,
+            image_path=image_path,
             steps=steps,
             verify=verify,
             allow_dangerous=allow_dangerous,
@@ -1073,14 +1539,54 @@ def build_mcp_server() -> MCPServer:
 
     @server.tool(
         name="desktop_status",
-        description="Inspect Omni-Desktop-MCP health, COM UIA / OCR capabilities, saved macros (command='macros'), active snapshots, safety policy, or reset guards.",
+        description="Inspect Omni-Desktop-MCP health, vision/OCR capabilities, saved macros ('macros'), JSONL audit log ('audit'), safety policy ('policy'), or reset guards.",
     )
     def desktop_status(
-        command: Literal["health", "policy", "macros", "reset_guard", "clear_snapshots"] = "health",
+        command: Literal["health", "policy", "macros", "audit", "reset_guard", "clear_snapshots"] = "health",
     ) -> str:
-        return controller.status(command=command)
+        return ctrl.status(command=command)
 
     return server
+
+
+def run_http_server(
+    host: str,
+    port: int,
+    token: str | None = None,
+    allow_ips: str | None = None,
+    no_auth: bool = False,
+    controller: OmniDesktopController | None = None,
+) -> None:
+    import uvicorn
+
+    ctrl = controller or OmniDesktopController()
+    srv = build_mcp_server(ctrl)
+    policy = resolve_http_auth_config(host=host, token=token, allow_ips=allow_ips, no_auth=no_auth)
+
+    starlette_app = srv.streamable_http_app(streamable_http_path="/mcp", host=host)
+    asgi_app = wrap_asgi_with_auth(starlette_app, policy, audit_logger=ctrl.audit) if (policy.require_auth or policy.allow_networks) else starlette_app
+
+    if policy.require_auth:
+        origin_msg = "auto-generated ephemeral token" if policy.token_generated else "configured token"
+        print(
+            f"[omni-desktop-mcp] Streamable HTTP listening on http://{host}:{port}/mcp ({origin_msg}; Authorization: Bearer {policy.token})",
+            file=sys.stderr,
+            flush=True,
+        )
+    else:
+        print(
+            f"[omni-desktop-mcp] WARNING: Streamable HTTP listening on http://{host}:{port}/mcp WITHOUT authentication (--no-auth).",
+            file=sys.stderr,
+            flush=True,
+        )
+    if policy.allow_networks:
+        print(
+            f"[omni-desktop-mcp] IP allowlist active: {', '.join(str(n) for n in policy.allow_networks)}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    uvicorn.run(asgi_app, host=host, port=port, log_level="warning")
 
 
 def main() -> None:
@@ -1088,12 +1594,21 @@ def main() -> None:
     parser.add_argument("--http", action="store_true", help="Serve over Streamable HTTP instead of stdio")
     parser.add_argument("--host", default="127.0.0.1", help="HTTP bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="HTTP bind port (default: 8765)")
+    parser.add_argument("--token", default=None, help="Bearer token for HTTP mode (default: OMNI_DESKTOP_TOKEN or auto-generated)")
+    parser.add_argument("--allow-ips", default=None, help="Comma-separated CIDR/IP allowlist for HTTP mode (e.g. 127.0.0.1,100.64.0.0/10)")
+    parser.add_argument("--no-auth", action="store_true", help="Disable HTTP Bearer token auth (not recommended)")
     args = parser.parse_args()
 
-    srv = build_mcp_server()
     if args.http:
-        srv.run(transport="streamable-http", host=args.host, port=args.port, streamable_http_path="/mcp")
+        run_http_server(
+            host=args.host,
+            port=args.port,
+            token=args.token,
+            allow_ips=args.allow_ips,
+            no_auth=args.no_auth,
+        )
     else:
+        srv = build_mcp_server()
         srv.run(transport="stdio")
 
 

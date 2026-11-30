@@ -104,3 +104,44 @@ def test_macro_run_dry_run_and_safety_guard(tmp_path):
     status = json.loads(ctrl.status(command="macros"))
     assert status["count"] == 1
     assert status["macros"][0]["name"] == "danger_test"
+
+
+def test_macro_v2_conditions_retries_and_continue(tmp_path):
+    class _FlakyBackend:
+        platform_name = "dummy"
+        def __init__(self):
+            self.clicks = 0
+        def health(self): return {"platform": "dummy"}
+        def is_emergency_stop_pressed(self): return False
+        def get_screen_size(self): return (1920, 1080)
+        def list_windows(self): return []
+        def get_foreground_window(self): return None
+        def resolve_window(self, q, r): return None
+        def hotkey(self, w, keys, restore_focus=True):
+            self.clicks += 1
+            if self.clicks < 2:
+                return ActionResult(ok=False, action="hotkey", error_code="transient", message="busy")
+            return ActionResult(ok=True, action="hotkey", delivery_used="foreground")
+
+    backend = _FlakyBackend()
+    ctrl = OmniDesktopController(backend=backend, macro_dir=tmp_path, audit_dir=tmp_path / "audit")  # type: ignore[arg-type]
+    save_res = ctrl.act(
+        action="macro_save",
+        macro_name="v2_flow",
+        steps=[
+            # Condition false -> skipped gracefully
+            {"action": "hotkey", "keys": ["ctrl", "s"], "condition": {"exists_window": "NoSuchWindowXYZ"}},
+            # Fails once then succeeds on retry!
+            {"action": "hotkey", "keys": ["ctrl", "s"], "retries": 2, "retry_delay_ms": 50},
+            # Fails but on_error='continue' does not abort
+            {"action": "window_focus", "window": "MissingWindow", "on_error": "continue"},
+        ],
+    )
+    assert save_res.ok and "v2" in save_res.message
+
+    run_res = ctrl.act(action="macro_run", macro_name="v2_flow")
+    assert run_res.ok, run_res.to_text()
+    logs = run_res.details["logs"]
+    assert "skipped" in logs[0]
+    assert "OK" in logs[1] and backend.clicks == 2
+    assert "ignored_error:window_not_found" in logs[2]

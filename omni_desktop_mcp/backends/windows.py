@@ -654,6 +654,11 @@ class WindowsDesktopBackend(DesktopBackend):
         vx, vy, vw, vh = _virtual_desktop_bounds()
         fg = self.get_foreground_window()
         ocr_caps = self._ocr.capabilities()
+        try:
+            import cv2  # noqa: F401
+            cv2_ok = True
+        except Exception:
+            cv2_ok = False
         return {
             "platform": "windows",
             "status": "ready",
@@ -662,6 +667,8 @@ class WindowsDesktopBackend(DesktopBackend):
             "foreground_window": fg.to_compact_line() if fg else None,
             "uia_engine": "COM IUIAutomation.FindAllBuildCache (STA) + BFS fallback",
             "background_capture": "PrintWindow(PW_RENDERFULLCONTENT) + black-frame screen fallback",
+            "vision_template_matching": cv2_ok,
+            "rich_clipboard": True,
             "ocr_engines": ocr_caps,
             "winrt_ocr_languages": ocr_caps.get("winrt_languages", []),
             "delivery_modes": ["auto (L1 background -> L2 foreground -> L3 bypass)", "background", "foreground"],
