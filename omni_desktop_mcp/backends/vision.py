@@ -113,7 +113,7 @@ def match_template_multiscale(
         resized = tmpl_base if scale == 1.0 else cv2.resize(tmpl_base, (nw, nh), interpolation=interp)
         res = cv2.matchTemplate(hay, resized, cv2.TM_CCOEFF_NORMED)
         ys, xs = np.where(res >= threshold)
-        for y, x in zip(ys.tolist(), xs.tolist()):
+        for y, x in zip(ys.tolist(), xs.tolist(), strict=True):
             raw_hits.append(
                 {
                     "x": origin.x + int(x),

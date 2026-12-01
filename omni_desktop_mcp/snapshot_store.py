@@ -6,7 +6,7 @@ import time
 import uuid
 from dataclasses import dataclass
 
-from omni_desktop_mcp.models import ElementNode, OcrItem, Snapshot, WindowInfo
+from omni_desktop_mcp.models import ElementNode, OcrItem, Snapshot
 
 
 @dataclass

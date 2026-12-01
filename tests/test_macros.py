@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import pytest
 
-from omni_desktop_mcp.macros import MacroRecorder, MacroStore, extract_placeholders, render_steps, validate_macro_name
+from omni_desktop_mcp.macros import MacroRecorder, MacroStore, render_steps, validate_macro_name
 from omni_desktop_mcp.models import ActionResult, ElementNode, OcrItem, Rect, WindowInfo
 from omni_desktop_mcp.server import OmniDesktopController
 

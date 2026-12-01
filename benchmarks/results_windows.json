@@ -1,0 +1,270 @@
+{
+  "environment": {
+    "platform": "win32",
+    "python": "3.13.13",
+    "monitor_count": 2,
+    "virtual_screen": {
+      "x": 0,
+      "y": 0,
+      "width": 3840,
+      "height": 1200
+    },
+    "dpi_awareness": "PerMonitorV2",
+    "rapidocr_installed": true,
+    "winrt_languages": [
+      "en-US",
+      "zh-Hans-CN"
+    ]
+  },
+  "summary": {
+    "total_tasks": 25,
+    "passed_tasks": 25,
+    "success_rate_pct": 100.0,
+    "uia_speed": {
+      "com_cache_ms": 110.6,
+      "bfs_fallback_ms": 113.0,
+      "speedup_x": 1.02,
+      "com_elements": 35,
+      "bfs_elements": 35
+    },
+    "uia_diff_token_savings_avg_pct": 71.4,
+    "uia_diff_details": [
+      {
+        "task": "T04_toggle_checkbox",
+        "full_chars": 3071,
+        "diff_chars": 497,
+        "full_tokens_est": 877,
+        "diff_tokens_est": 142,
+        "savings_pct": 83.8
+      },
+      {
+        "task": "T05_switch_tab",
+        "full_chars": 3071,
+        "diff_chars": 1577,
+        "full_tokens_est": 877,
+        "diff_tokens_est": 451,
+        "savings_pct": 48.6
+      },
+      {
+        "task": "T06_invoke_apply",
+        "full_chars": 3071,
+        "diff_chars": 559,
+        "full_tokens_est": 877,
+        "diff_tokens_est": 160,
+        "savings_pct": 81.8
+      }
+    ],
+    "ocr_latency_ms": {
+      "rapidocr_cold_avg": 1373.2,
+      "rapidocr_warm_avg": 1024.1,
+      "rapidocr_cached_avg": 0.2,
+      "winrt_warm_avg": 140.4
+    },
+    "mean_step_latency_ms": 306.1,
+    "recovery_injected": 4,
+    "recovery_succeeded": 4,
+    "failure_recovery_rate_pct": 100.0
+  },
+  "tasks": [
+    {
+      "id": "T01",
+      "category": "UIA & Diff",
+      "name": "Enumerate windows & locate WinForms target",
+      "ok": true,
+      "latency_ms": 1020.6,
+      "detail": ""
+    },
+    {
+      "id": "T02",
+      "category": "UIA & Diff",
+      "name": "COM FindAllBuildCache UIA inspection",
+      "ok": true,
+      "latency_ms": 110.6,
+      "detail": "35 els (COM 110.6ms vs BFS 113.0ms, 1.02x)"
+    },
+    {
+      "id": "T03",
+      "category": "UIA & Diff",
+      "name": "L1 background ValuePattern input + readback",
+      "ok": true,
+      "latency_ms": 13.6,
+      "detail": "background"
+    },
+    {
+      "id": "T04",
+      "category": "UIA & Diff",
+      "name": "L1 TogglePattern + incremental UIA diff",
+      "ok": true,
+      "latency_ms": 187.2,
+      "detail": "tokens 877->142 (83.8% saved)"
+    },
+    {
+      "id": "T05",
+      "category": "UIA & Diff",
+      "name": "L1 SelectionItemPattern tab switch + diff",
+      "ok": true,
+      "latency_ms": 715.2,
+      "detail": "tokens 877->451 (48.6% saved)"
+    },
+    {
+      "id": "T06",
+      "category": "UIA & Diff",
+      "name": "L1 InvokePattern Apply + diff",
+      "ok": true,
+      "latency_ms": 162.7,
+      "detail": "tokens 877->160 (81.8% saved)"
+    },
+    {
+      "id": "T07",
+      "category": "DPI & Multi-Monitor",
+      "name": "PerMonitorV2 & virtual screen check",
+      "ok": true,
+      "latency_ms": 0.4,
+      "detail": "monitors=2, virtual={'x': 0, 'y': 0, 'width': 3840, 'height': 1200}"
+    },
+    {
+      "id": "T08",
+      "category": "DPI & Multi-Monitor",
+      "name": "DPI-unaware PrintWindow capture + scaling fix",
+      "ok": true,
+      "latency_ms": 1373.2,
+      "detail": ""
+    },
+    {
+      "id": "T09",
+      "category": "DPI & Multi-Monitor",
+      "name": "Cross-monitor / virtual-screen physical click",
+      "ok": true,
+      "latency_ms": 138.3,
+      "detail": "pt=(2466, 331)"
+    },
+    {
+      "id": "T10",
+      "category": "DPI & Multi-Monitor",
+      "name": "SoM 8x6 grid overlay & grid:D4 click",
+      "ok": true,
+      "latency_ms": 175.6,
+      "detail": ""
+    },
+    {
+      "id": "T11",
+      "category": "DPI & Multi-Monitor",
+      "name": "Localized 2x zoom region capture",
+      "ok": true,
+      "latency_ms": 35.0,
+      "detail": ""
+    },
+    {
+      "id": "T12",
+      "category": "CN/EN Dual OCR",
+      "name": "RapidOCR warm bilingual accuracy & latency",
+      "ok": true,
+      "latency_ms": 1036.6,
+      "detail": "CLICKED:实验数据_Test_2026 | Export PNG"
+    },
+    {
+      "id": "T13",
+      "category": "CN/EN Dual OCR",
+      "name": "RapidOCR frame-hash micro-cache hit",
+      "ok": true,
+      "latency_ms": 0.2,
+      "detail": ""
+    },
+    {
+      "id": "T14",
+      "category": "CN/EN Dual OCR",
+      "name": "WinRT fallback bilingual OCR latency",
+      "ok": true,
+      "latency_ms": 140.4,
+      "detail": "CL ℃ KED ： 实 金 姜 倨 Test 2026 》 Export PNG"
+    },
+    {
+      "id": "T15",
+      "category": "CN/EN Dual OCR",
+      "name": "Unicode SendInput mixed CN/EN typing",
+      "ok": true,
+      "latency_ms": 281.8,
+      "detail": ""
+    },
+    {
+      "id": "T16",
+      "category": "CN/EN Dual OCR",
+      "name": "find_and_act CN button + observe_after='ocr'",
+      "ok": true,
+      "latency_ms": 1011.6,
+      "detail": ""
+    },
+    {
+      "id": "T17",
+      "category": "CN/EN Dual OCR",
+      "name": "OpenCV template capture + icon click",
+      "ok": true,
+      "latency_ms": 675.0,
+      "detail": ""
+    },
+    {
+      "id": "T18",
+      "category": "Background Ops",
+      "name": "Obscured PrintWindow OCR (0 focus steal)",
+      "ok": true,
+      "latency_ms": 448.0,
+      "detail": ""
+    },
+    {
+      "id": "T19",
+      "category": "Background Ops",
+      "name": "Obscured L1 UIA Invoke (0 focus steal)",
+      "ok": true,
+      "latency_ms": 5.0,
+      "detail": "fg_before=4262014, fg_after=4262014"
+    },
+    {
+      "id": "T20",
+      "category": "Background Ops",
+      "name": "Background wait_until_stable on animated UI",
+      "ok": true,
+      "latency_ms": 1406.2,
+      "detail": ""
+    },
+    {
+      "id": "T21",
+      "category": "Background Ops",
+      "name": "CF_HDROP multi-file clipboard round-trip",
+      "ok": true,
+      "latency_ms": 1.4,
+      "detail": ""
+    },
+    {
+      "id": "T22",
+      "category": "Fault Recovery",
+      "name": "stale_snapshot reject -> re-observe recover",
+      "ok": true,
+      "latency_ms": 38.0,
+      "detail": ""
+    },
+    {
+      "id": "T23",
+      "category": "Fault Recovery",
+      "name": "Macro v2 transient failure retries=2",
+      "ok": true,
+      "latency_ms": 106.0,
+      "detail": ""
+    },
+    {
+      "id": "T24",
+      "category": "Fault Recovery",
+      "name": "Macro v2 conditional skip + on_error=continue",
+      "ok": true,
+      "latency_ms": 3.9,
+      "detail": ""
+    },
+    {
+      "id": "T25",
+      "category": "Fault Recovery",
+      "name": "Safety block + ESC abort + guard reset",
+      "ok": true,
+      "latency_ms": 0.8,
+      "detail": ""
+    }
+  ]
+}

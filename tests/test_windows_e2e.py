@@ -18,6 +18,7 @@ from omni_desktop_mcp.backends.clipboard import clipboard_op
 from omni_desktop_mcp.server import OmniDesktopController
 
 
+@pytest.mark.live_desktop
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-only live E2E test")
 def test_windows_v03_industrial_pipeline(tmp_path):
     """End-to-end test covering COM UIA, PrintWindow, RapidOCR, OpenCV template matching, SoM grid, wait_until_stable, CF_HDROP clipboard, Macro v2, and HTTP auth."""
@@ -52,9 +53,10 @@ def test_windows_v03_industrial_pipeline(tmp_path):
         root.mainloop()
         """
     )
-    tmp = tempfile.NamedTemporaryFile(suffix=".py", delete=False, mode="w", encoding="utf-8")
-    tmp.write(fixture_code)
-    tmp.close()
+    fd, tmp_name = tempfile.mkstemp(suffix=".py")
+    os.close(fd)
+    with open(tmp_name, "w", encoding="utf-8") as fh:
+        fh.write(fixture_code)
 
     cover_code = textwrap.dedent(
         """
@@ -68,11 +70,12 @@ def test_windows_v03_industrial_pipeline(tmp_path):
         root.mainloop()
         """
     )
-    tmp_cover = tempfile.NamedTemporaryFile(suffix=".py", delete=False, mode="w", encoding="utf-8")
-    tmp_cover.write(cover_code)
-    tmp_cover.close()
+    fd_cov, tmp_cover_name = tempfile.mkstemp(suffix=".py")
+    os.close(fd_cov)
+    with open(tmp_cover_name, "w", encoding="utf-8") as fh:
+        fh.write(cover_code)
 
-    proc = subprocess.Popen([sys.executable, tmp.name])
+    proc = subprocess.Popen([sys.executable, tmp_name])
     cover_proc: subprocess.Popen[bytes] | None = None
     ctrl = OmniDesktopController(
         macro_dir=tmp_path / "macros",
@@ -91,7 +94,7 @@ def test_windows_v03_industrial_pipeline(tmp_path):
         assert ctrl.backend.last_uia_engine == "com_cache_request"  # type: ignore[attr-defined]
 
         # 3. Background PrintWindow capture while completely covered
-        cover_proc = subprocess.Popen([sys.executable, tmp_cover.name])
+        cover_proc = subprocess.Popen([sys.executable, tmp_cover_name])
         assert ctrl.act(action="wait_for", query="OmniCoverWindow", timeout_sec=8.0).ok
         time.sleep(0.25)
         bg_obs = ctrl.observe(mode="ocr", window="OmniDesktopE2EFixture", background_capture=True)
@@ -174,7 +177,7 @@ def test_windows_v03_industrial_pipeline(tmp_path):
                     p.wait(timeout=3)
                 except Exception:
                     p.kill()
-        for path in (tmp.name, tmp_cover.name):
+        for path in (tmp_name, tmp_cover_name):
             try:
                 os.unlink(path)
             except OSError:

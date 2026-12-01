@@ -436,6 +436,7 @@ class OmniDesktopController:
         ocr_engine: str = "auto",
         template_path: str | None = None,
         threshold: float = 0.82,
+        allow_dangerous: bool = False,
     ) -> tuple[ActionResult, WindowInfo | None, ElementNode | None, OcrItem | None]:
         needle = (query or "").strip()
         if not needle and not template_path:
@@ -460,6 +461,15 @@ class OmniDesktopController:
                 None,
             )
         self._assign_ref(win)
+
+        prot_err = self.guard.check_protected_interaction(win.process_name, win.title, allow_dangerous=allow_dangerous)
+        if prot_err:
+            return (
+                ActionResult(ok=False, action="find_and_act", error_code="blocked_protected_window", message=prot_err),
+                win,
+                None,
+                None,
+            )
 
         chosen_el: ElementNode | None = None
         chosen_ocr: OcrItem | None = None
@@ -614,9 +624,8 @@ class OmniDesktopController:
     def _run_step_with_v2_controls(self, step: dict[str, Any], **overrides: Any) -> tuple[ActionResult, str]:
         """Execute a Macro v2 / Batch step supporting condition, retries, retry_delay_ms, and on_error."""
         cond = step.get("condition")
-        if isinstance(cond, dict) and cond:
-            if not self._eval_condition(cond):
-                return ActionResult(ok=True, action=str(step.get("action")), delivery_used="none", message="Condition false; skipped."), "skipped"
+        if isinstance(cond, dict) and cond and not self._eval_condition(cond):
+            return ActionResult(ok=True, action=str(step.get("action")), delivery_used="none", message="Condition false; skipped."), "skipped"
 
         retries = max(0, int(step.get("retries", 0)))
         delay_ms = max(50, int(step.get("retry_delay_ms", 300)))
@@ -635,7 +644,14 @@ class OmniDesktopController:
             if attempt > 0:
                 self.guard.reset()
             last_res = self.act(**clean_step)
-            if last_res.ok or last_res.error_code in {"blocked_dangerous_hotkey", "blocked_protected_window", "emergency_stop"}:
+            if last_res.ok or last_res.error_code in {
+                "blocked_dangerous_hotkey",
+                "blocked_dangerous_key",
+                "blocked_dangerous_command",
+                "blocked_protected_window",
+                "rate_limited",
+                "emergency_stop",
+            }:
                 break
             if attempt < retries:
                 time.sleep(delay_ms / 1000.0)
@@ -803,6 +819,15 @@ class OmniDesktopController:
                 action=act_name,
                 error_code="emergency_stop",
                 message="Aborted: ESC emergency stop key is currently pressed.",
+            )
+
+        rate_err = self.guard.check_rate_limit(act_name)
+        if rate_err:
+            return ActionResult(
+                ok=False,
+                action=act_name,
+                error_code="rate_limited",
+                message=rate_err,
             )
 
         # --- Rich Clipboard ---
@@ -1072,6 +1097,7 @@ class OmniDesktopController:
                 ocr_engine=ocr_engine,
                 template_path=template_path,
                 threshold=threshold,
+                allow_dangerous=allow_dangerous,
             )
             if res.ok:
                 self.recorder.record_step(
@@ -1097,6 +1123,9 @@ class OmniDesktopController:
         if act_name == "launch_app":
             if not command:
                 return ActionResult(ok=False, action="launch_app", error_code="invalid_args", message="Missing 'command' for launch_app.")
+            cmd_blk = self.guard.check_launch_command(command, allow_dangerous=allow_dangerous)
+            if cmd_blk:
+                return ActionResult(ok=False, action="launch_app", error_code="blocked_dangerous_command", message=cmd_blk)
             res = self.backend.launch_app(command, args=args)
             if res.ok:
                 self.recorder.record_step("launch_app", {"command": command, "args": args})
@@ -1147,9 +1176,18 @@ class OmniDesktopController:
         if err:
             return ActionResult(ok=False, action=act_name, error_code=err.split(":", 1)[0], message=err)
 
+        if win is not None and act_name not in {"window_focus", "window_state"}:
+            prot_err = self.guard.check_protected_interaction(win.process_name, win.title, allow_dangerous=allow_dangerous)
+            if prot_err:
+                return ActionResult(ok=False, action=act_name, error_code="blocked_protected_window", message=prot_err)
+
         target_sig = str(target) if target is not None else (win.ref if win else "screen")
         if act_name == "type" and text is not None:
             target_sig = f"{target_sig}|text={text[:64]}"
+        elif act_name == "hotkey" and keys:
+            target_sig = f"{target_sig}|keys={'+'.join(keys)}"
+        elif act_name == "press_key" and (key or keys):
+            target_sig = f"{target_sig}|key={key or keys[0]}"
         rep_err = self.guard.check_repeat(act_name, target_sig, delivery, snap_id)
         if rep_err:
             return ActionResult(ok=False, action=act_name, error_code="repeat_suppressed", message=rep_err)
@@ -1213,6 +1251,9 @@ class OmniDesktopController:
             k = key or (keys[0] if keys else None)
             if not k:
                 return ActionResult(ok=False, action="press_key", error_code="invalid_args", message="Provide 'key' for press_key.")
+            key_blk = self.guard.check_key(k, allow_dangerous=allow_dangerous)
+            if key_blk:
+                return ActionResult(ok=False, action="press_key", error_code="blocked_dangerous_key", message=key_blk)
             res = self.backend.press_key(win, key=k, restore_focus=restore_focus)
             if res.ok:
                 self.recorder.record_step("press_key", {"key": k}, window=win)

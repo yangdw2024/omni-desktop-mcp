@@ -1,31 +1,56 @@
 # Omni-Desktop-MCP
 
-An industrial [MCP](https://modelcontextprotocol.io) server that lets an AI agent observe and operate desktop applications reliably through **three stable tools** (`desktop_observe`, `desktop_act`, `desktop_status`) — protecting prompt caches across **DeepSeek Harness (DSH)**, **Antigravity (`agy`)**, **Codex**, **Trae CN**, and **Doubao**.
+**Windows-first desktop automation MCP server** — built around **COM UIA Tree Diffs**, **Background `PrintWindow` Capture**, **Dual Adaptive OCR (RapidOCR + WinRT)**, and **Hardened Safety Guardrails**, exposed through **three stable tools** (`desktop_observe`, `desktop_act`, `desktop_status`) to keep prompt KV caches intact across **DeepSeek Harness (DSH)**, **Antigravity (`agy`)**, **Codex**, **Trae CN**, and **Doubao**.
 
-> **Platform status**
+> **Production Support Scope (Important)**
 >
-> | Platform | Status |
-> |---|---|
-> | Windows 10/11 | Implemented and tested (18 automated tests including live Windows E2E & HTTP auth). |
-> | macOS | Experimental stub: window listing and screenshots only; input actions return `unsupported_on_current_host`. Not tested on macOS hardware. |
-> | Linux | Experimental stub using `wmctrl`/`xdotool` when present. Not tested on a Linux desktop. |
->
-> This is alpha software (0.3.0). It can click, type, paste files, and close windows on your machine. Read [Safety](#safety) first.
+> | Platform | Production Support | Verification |
+> |---|---|---|
+> | **Windows 10 / 11 (x64)** | **Supported (Primary Target)** | **25/25 live Windows benchmark tasks** + **20/20 headless CI unit/auth tests** + live E2E |
+> | macOS | Experimental stub only | Window listing & `screencapture` only; input actions return `unsupported_on_current_host`. Not tested on macOS hardware. |
+> | Linux | Experimental stub only | Basic `wmctrl`/`xdotool` wrapper; not tested on a Linux desktop. |
 
-## Highlights (v0.3.0)
+![Background UIA Operation Demo (0 focus steal)](assets/demo-background-op.gif)
 
-- **3–4× faster Windows UIA**: single-RPC COM `IUIAutomation.FindAllBuildCache` on a dedicated STA thread (with BFS fallback) plus live COM element handle caching for fast background L1 actions.
-- **Background capture without stealing focus**: `PrintWindow(PW_RENDERFULLCONTENT)` reads obscured Windows apps cleanly (with automatic correction for DPI-unaware windows under >100% scaling and black-frame screen fallback).
-- **Adaptive dual-engine OCR + frame-hash cache**: offline **RapidOCR** (`pip install "omni-desktop-mcp[full]"`) with zero-dependency **WinRT OCR** (Chinese + English) fallback and ~1–2 ms identical-frame cache hits.
-- **Visual grounding for icon-only & canvas apps**:
-  - **OpenCV multi-scale icon template matching** (`capture_template` + `template_path`) with NMS deduplication (~15–40 ms, 0 vision tokens).
-  - **Set-of-Mark (SoM) grid** (`grid=true` → `target="grid:C4"`) and localized `zoom_scale` magnification.
-  - **`wait_until_stable`**: polls background frame hashes until slow renders/exports finish.
-- **Rich system clipboard (`CF_HDROP` / `CF_DIB`)**: `action="clipboard"` supports `get_text`, `set_text`, `get_files`, `set_files` (paste multiple files directly into WeChat/Explorer/Origin via `Ctrl+V`), and `set_image`.
-- **Macro v2 playbooks**: `macro_record_start` / `macro_record_stop` / `macro_save` / `macro_run` / `macro_delete` with `{{var}}` templates, `dry_run`, `condition` (`exists_window` / `exists_query` / `not_exists_query`), `retries`, and `on_error="continue"`.
-- **Remote security & structured audit**:
-  - Streamable HTTP enforces **Bearer token authentication** by default (`--token` / `OMNI_DESKTOP_TOKEN`, or ephemeral auto-generated token) plus **CIDR IP allowlist** (`--allow-ips 127.0.0.1,100.64.0.0/10` for Tailscale).
-  - Rotating JSONL audit log (`~/.omni-desktop/audit/actions.jsonl`, inspected via `desktop_status(command="audit")`); typed text is length-masked, never stored raw.
+---
+
+## Verified Windows Efficiency Benchmark (Reproducible)
+
+All figures below were measured directly on **Windows 10/11** across **25 standardized desktop subtasks** (`benchmarks/run_windows_benchmark.py` → `benchmarks/results_windows.json`), covering a 35-control WinForms app, a DPI-unaware bilingual CN/EN Tkinter window across **dual monitors (`3840×1200`, PerMonitorV2)**, an always-on-top occluding foreground cover window, and injected fault recovery.
+
+![Windows 10/11 25-Task Benchmark Chart](assets/benchmark-uia-diff.png)
+
+| Metric | Measured Result | Scope / Notes |
+|---|---|---|
+| **Task Success Rate** | **100.0% (25 / 25)** | All 5 categories: UIA & Diff, High-DPI/Multi-Monitor, CN/EN OCR, Obscured Background Ops, Fault Recovery |
+| **UIA Tree Diff Token Savings** | **71.4% avg** *(48.6% – 83.8%)* | Full 35-control snapshot (`877` est. tokens) vs `observe_after="diff"` (`142 / 451 / 160` est. tokens) |
+| **L1 Background Input (`0` focus steal)** | **5.0 ms** (Invoke) · **13.6 ms** (Type) | Cached STA COM handles + auto focus preservation even on focus-grabbing WinForms buttons |
+| **Dual-Engine OCR Latency** | **0.2 ms** (cache hit) · **140.4 ms** (WinRT) · **1024.1 ms** (RapidOCR warm) | RapidOCR achieves exact CN/EN small-font recognition (`CLICKED:实验数据_Test_2026`); frame-hash cache skips redundant OCR |
+| **Mean Single-Step Latency** | **306.1 ms** | Average across UIA L1, cross-monitor physical click (`138.3 ms`), Unicode CN/EN typing (`281.8 ms`), `find_and_act` + OCR |
+| **Failure Recovery Rate** | **100.0% (4 / 4)** | `stale_snapshot` re-observe, Macro v2 `retries=2`, `condition` skip + `on_error="continue"`, `ESC` / guard recovery |
+
+> **Complex Electron / Browser UIA Speedup**: On larger accessibility trees outside the 35-control WinForms harness, single-RPC COM `IUIAutomation.FindAllBuildCache` measured **129.8 ms vs 404.9 ms (3.1×)** on Microsoft Edge and **417.1 ms (213 elements) vs 1538.3 ms (truncated at 78, 3.7×)** on DeepSeek Harness (`Electron`).
+
+Reproduce on your own Windows 10/11 desktop:
+
+```powershell
+python benchmarks/run_windows_benchmark.py
+python benchmarks/generate_assets.py
+```
+
+---
+
+## Core Capabilities
+
+- **3 Stable Tools (KV-Cache Friendly)**: `desktop_observe`, `desktop_act`, `desktop_status`.
+- **Fast COM UIA + Incremental Tree Diffs**: Single-RPC `IUIAutomation.FindAllBuildCache` on a dedicated STA thread (with BFS fallback) + `diff=true` returning only `+` / `~` / `-` changes.
+- **Background `PrintWindow` Capture (Zero Focus Steal)**: Reads obscured Windows apps without bringing them to the foreground, with automatic scaling correction for DPI-unaware windows under >100% Windows scaling and black-frame screen fallback.
+- **Adaptive Dual-Engine OCR + Frame-Hash Micro-Cache**: Offline **RapidOCR** (`pip install "omni-desktop-mcp[full]"`) with zero-dependency **WinRT OCR** (`zh-Hans-CN` + `en-US`) fallback.
+- **Icon & Canvas Grounding**: OpenCV multi-scale icon template matching (`capture_template` + `template_path`, ~15–40 ms), Set-of-Mark (`grid=true` → `target="grid:C4"`), localized `zoom_scale`, and `wait_until_stable`.
+- **Macro v2 Playbooks & Rich Clipboard**: Parameterized JSON playbooks (`{{var}}`, `condition`, `retries`, `on_error="continue"`), plus `CF_HDROP` multi-file and `CF_DIB` image clipboard paste (`Ctrl+V`).
+- **Remote HTTP Auth & Rotating JSONL Audit**: Streamable HTTP enforces **Bearer Token** auth + **CIDR IP allowlist** (`--allow-ips 127.0.0.1,100.64.0.0/10` for Tailscale); `~/.omni-desktop/audit/actions.jsonl` logs actions with typed text length-masked.
+
+---
 
 ## Install
 
@@ -37,7 +62,7 @@ pip install omni-desktop-mcp
 pip install "omni-desktop-mcp[full]"
 ```
 
-Requires Python 3.10+ and `mcp` 2.x (installed automatically). Windows dependencies (`pywin32`, `uiautomation`) install automatically on Windows.
+Requires **Windows 10/11**, **Python 3.10+**, and `mcp` 2.x (installed automatically along with `pywin32` and `uiautomation`).
 
 Run directly:
 
@@ -49,7 +74,7 @@ omni-desktop-mcp
 omni-desktop-mcp --http --host 0.0.0.0 --port 8765 --token YOUR_SECRET --allow-ips 127.0.0.1,100.64.0.0/10
 ```
 
-### Register with your clients
+### Register with Your Clients
 
 ```powershell
 omni-desktop-mcp-install          # dry-run preview (nothing written)
@@ -69,31 +94,27 @@ dsh plugin add @yangdw2024/omni-desktop-mcp
 
 If `python` on DSH's PATH is not the environment you installed into, set `command` in the MCP client row to the absolute path of that `python.exe`.
 
-## Tools
+---
 
-1. **`desktop_observe(mode, window, diff, max_elements, ocr_lang, ocr_engine, include_image, annotate, background_capture, region, template_path, threshold, grid, grid_cols, grid_rows, zoom_scale)`**
-2. **`desktop_act(action, ...)`**
-   - Actions: `click`, `double_click`, `right_click`, `move`, `drag`, `scroll`, `type`, `press_key`, `hotkey`, `window_focus`, `window_state`, `launch_app`, `wait_for`, `wait_until_stable`, `find_and_act`, `capture_template`, `clipboard`, `batch`, `macro_record_start`, `macro_record_stop`, `macro_save`, `macro_run`, `macro_delete`.
-   - `observe_after`: `"none" | "diff" | "tree" | "ocr" | "hybrid" | "screenshot"` merges post-action state after `settle_ms`.
-3. **`desktop_status(command)`**: `health`, `policy`, `macros`, `audit`, `reset_guard`, `clear_snapshots`.
+## Safety Guardrails & CI
 
-## Safety
+This server drives real OS input on the logged-in desktop session — treat it accordingly:
 
-This is not a sandbox. Anything the logged-in user can do with mouse and keyboard, an agent connected to this server can do.
+- **Dangerous Hotkey & Command Blocklist**: `Ctrl+Alt+Del`, `Ctrl+Alt+End`, `Ctrl+Shift+Esc`, `Win+L`, `Win+R`, `Win+X`, `Shift+Del`, `Alt+F4`, power/sleep single keys, and destructive `launch_app` commands (`format`, `diskpart`, `bcdedit`, `shutdown`, `regedit`) are refused by default unless `allow_dangerous=true` is explicitly provided.
+- **Protected Windows & OS Security Surfaces**: Closing critical host/system processes (`DeepSeek Harness`, `explorer.exe`, `taskmgr.exe`, `svchost.exe`, `csrss.exe`, `dwm.exe`) and sending automated inputs to UAC/Credential/Logon surfaces (`consent.exe`, `CredentialUIBroker.exe`, `LogonUI.exe`) are blocked by default.
+- **Sliding-Window Rate Limiter & 5s Repeat Suppression**: Throttles runaway bursts (`30` mutating actions / `10 s` by default, returning `rate_limited`) and suppresses identical blind click loops (`repeat_suppressed`).
+- **Hook-Free Emergency Abort (`Esc`)**: Polls `GetAsyncKeyState(VK_ESCAPE)` at dispatch and between `batch`, `macro_run`, `drag`, and `wait_until_stable` steps — immune to wireless mouse zero-delta `WM_MOUSEMOVE` lockups.
+- **Windows UIPI & HTTP Auth**: Non-elevated servers fail closed (`foreground_unavailable`) on elevated targets; `--http` enables Bearer token verification by default.
 
-- Dangerous hotkeys (`Ctrl+Alt+Del`, `Win+L`, `Shift+Del`, `Alt+F4`) and closing protected windows (DSH, Explorer, core Windows processes) are refused by default — including inside `batch` and `macro_run` — unless `allow_dangerous=true` is explicitly passed.
-- Holding `Esc` aborts the current action, drag, batch, or macro between steps. No global mouse hooks are installed.
-- Streamable HTTP enforces Bearer token auth by default (`--no-auth` disables it only when explicitly requested).
-- Windows UIPI: a non-elevated server cannot drive an elevated window (`foreground_unavailable`).
+### Testing & CI
 
-## Testing
+GitHub Actions (`.github/workflows/ci.yml`) runs on `windows-latest` across Python `3.11`, `3.12`, and `3.13`:
 
 ```powershell
-pip install pytest
-pytest -v
+ruff check omni_desktop_mcp tests benchmarks
+pytest -v -m "not live_desktop"   # 20 headless unit, safety, macro, vision, and HTTP auth tests
+pytest -v                         # full 21 tests (includes live interactive desktop E2E)
 ```
-
-18 automated tests cover snapshot diffs, OCR routing & caching, OpenCV template matching, SoM grid, Macro v2 conditions/retries/error handling, HTTP Bearer auth & IP allowlist, rotating JSONL audit logs, and live Windows E2E (`tests/test_windows_e2e.py`).
 
 ## License
 

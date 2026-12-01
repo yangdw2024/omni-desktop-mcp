@@ -61,7 +61,7 @@ def test_http_auth_middleware_enforces_token_and_ip(tmp_path):
 
 def test_audit_logger_masks_text_and_rotates(tmp_path):
     audit = AuditLogger(directory=tmp_path, max_bytes=250, keep_backups=2)
-    for i in range(8):
+    for _i in range(8):
         audit.record(
             tool="desktop_act",
             action="type",

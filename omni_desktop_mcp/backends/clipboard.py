@@ -5,10 +5,8 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wt
 import io
-import os
 import struct
 from pathlib import Path
-from typing import Any
 
 from PIL import Image
 

@@ -30,7 +30,7 @@ def resolve_http_auth_config(
     token: str | None = None,
     allow_ips: str | None = None,
     no_auth: bool = False,
-) -> "HttpAuthPolicy":
+) -> HttpAuthPolicy:
     env_tok = os.environ.get("OMNI_DESKTOP_TOKEN", "").strip()
     effective_token = (token or env_tok or "").strip() or None
     env_ips = os.environ.get("OMNI_DESKTOP_ALLOW_IPS", "").strip()

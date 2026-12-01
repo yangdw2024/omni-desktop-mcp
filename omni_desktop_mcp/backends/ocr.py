@@ -63,9 +63,8 @@ class _WinRTOcrClient:
                 return []
 
     def recognize(self, image: Image.Image, lang: str = "auto") -> list[dict[str, Any]]:
-        tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
-        tmp_path = tmp.name
-        tmp.close()
+        fd, tmp_path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
         try:
             image.save(tmp_path, format="PNG")
             with self._lock:

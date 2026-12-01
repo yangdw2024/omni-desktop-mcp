@@ -545,20 +545,29 @@ class _STAUiaSession:
         except Exception:
             return False, "stale_element_token"
 
-        for pat_id, iface, fn_name, msg in (
-            (_PAT_INVOKE, mod.IUIAutomationInvokePattern, "Invoke", "Invoked via COM UIA InvokePattern (cached background)"),
-            (_PAT_TOGGLE, mod.IUIAutomationTogglePattern, "Toggle", "Toggled via COM UIA TogglePattern (cached background)"),
-            (_PAT_SELECTION_ITEM, mod.IUIAutomationSelectionItemPattern, "Select", "Selected via COM UIA SelectionItemPattern (cached background)"),
-        ):
+        order = (
+            (
+                (_PAT_TOGGLE, mod.IUIAutomationTogglePattern, "Toggle", "Toggled via COM UIA TogglePattern (cached background)"),
+                (_PAT_INVOKE, mod.IUIAutomationInvokePattern, "Invoke", "Invoked via COM UIA InvokePattern (cached background)"),
+                (_PAT_SELECTION_ITEM, mod.IUIAutomationSelectionItemPattern, "Select", "Selected via COM UIA SelectionItemPattern (cached background)"),
+            )
+            if element.control_type == "CheckBox"
+            else (
+                (_PAT_INVOKE, mod.IUIAutomationInvokePattern, "Invoke", "Invoked via COM UIA InvokePattern (cached background)"),
+                (_PAT_TOGGLE, mod.IUIAutomationTogglePattern, "Toggle", "Toggled via COM UIA TogglePattern (cached background)"),
+                (_PAT_SELECTION_ITEM, mod.IUIAutomationSelectionItemPattern, "Select", "Selected via COM UIA SelectionItemPattern (cached background)"),
+            )
+        )
+        for pat_id, iface, fn_name, msg in order:
             try:
-                pat = el.GetCurrentPatternAs(pat_id, iface._iid_)
+                pat = el.GetCurrentPattern(pat_id)
                 if pat:
                     getattr(pat.QueryInterface(iface), fn_name)()
                     return True, msg
             except Exception:
                 pass
         try:
-            pat = el.GetCurrentPatternAs(_PAT_EXPAND_COLLAPSE, mod.IUIAutomationExpandCollapsePattern._iid_)
+            pat = el.GetCurrentPattern(_PAT_EXPAND_COLLAPSE)
             if pat:
                 exp = pat.QueryInterface(mod.IUIAutomationExpandCollapsePattern)
                 if exp.CurrentExpandCollapseState == 0:
@@ -584,7 +593,7 @@ class _STAUiaSession:
         except Exception:
             return False, "stale_element_token", None
         try:
-            pat = el.GetCurrentPatternAs(_PAT_VALUE, mod.IUIAutomationValuePattern._iid_)
+            pat = el.GetCurrentPattern(_PAT_VALUE)
             if not pat:
                 return False, "background_unavailable", None
             vp = pat.QueryInterface(mod.IUIAutomationValuePattern)
@@ -605,13 +614,13 @@ class _STAUiaSession:
             return None
         mod = self._uia_mod
         try:
-            pat = el.GetCurrentPatternAs(_PAT_VALUE, mod.IUIAutomationValuePattern._iid_)
+            pat = el.GetCurrentPattern(_PAT_VALUE)
             if pat:
                 return pat.QueryInterface(mod.IUIAutomationValuePattern).CurrentValue
         except Exception:
             pass
         try:
-            pat = el.GetCurrentPatternAs(_PAT_TEXT, mod.IUIAutomationTextPattern._iid_)
+            pat = el.GetCurrentPattern(_PAT_TEXT)
             if pat:
                 return pat.QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(400)
         except Exception:
@@ -626,7 +635,7 @@ class _STAUiaSession:
             return None
         mod = self._uia_mod
         try:
-            pat = el.GetCurrentPatternAs(_PAT_SCROLL, mod.IUIAutomationScrollPattern._iid_)
+            pat = el.GetCurrentPattern(_PAT_SCROLL)
             if not pat:
                 return False
             sp = pat.QueryInterface(mod.IUIAutomationScrollPattern)
@@ -1318,8 +1327,13 @@ class WindowsDesktopBackend(DesktopBackend):
             and button == "left"
             and clicks == 1
         ):
+            prev_hwnd_l1 = win32gui.GetForegroundWindow()
             ok, note = self._try_l1_click(window.handle, element)
             if ok:
+                # Some Win32/WinForms controls internally call .Focus() during InvokePattern.Invoke();
+                # if restore_focus=True and foreground shifted away from user's active window, restore it.
+                if restore_focus and prev_hwnd_l1 and win32gui.GetForegroundWindow() != prev_hwnd_l1:
+                    self._restore_focus(prev_hwnd_l1, window.handle)
                 return ActionResult(
                     ok=True,
                     action=action_name,
