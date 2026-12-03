@@ -60,6 +60,12 @@ PROTECTED_INTERACTION_KEYWORDS: tuple[str, ...] = (
     "用户账户控制",
     "windows security",
     "windows 安全中心",
+    "1password",
+    "bitwarden",
+    "keepass",
+    "lastpass",
+    "dashlane",
+    "enpass",
 )
 
 DANGEROUS_LAUNCH_COMMANDS: set[str] = {
@@ -70,6 +76,28 @@ DANGEROUS_LAUNCH_COMMANDS: set[str] = {
     "cipher",
     "reg",
     "regedit",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "wscript",
+    "cscript",
+    "mshta",
+    "rundll32",
+    "regsvr32",
+    "msiexec",
+    "certutil",
+    "bitsadmin",
+    "schtasks",
+    "sc",
+    "net",
+    "netsh",
+    "wmic",
+    "icacls",
+    "takeown",
+    "bash",
+    "sh",
+    "zsh",
+    "wsl",
 }
 
 PASSIVE_OR_META_ACTIONS: set[str] = {

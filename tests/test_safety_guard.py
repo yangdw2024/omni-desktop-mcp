@@ -176,3 +176,13 @@ def test_emergency_stop_aborts_single_batch_and_macro(tmp_path):
     assert not macro_res.ok and macro_res.error_code == "emergency_stop"
     assert macro_res.details["completed_steps"] == 1
     assert backend.executed == ["ctrl+a"]
+
+    # launch_app is gated by default in MCP mode unless allow_dangerous=True or OMNI_DESKTOP_ALLOW_LAUNCH=1
+    backend.abort_now = False
+    ctrl.guard.reset()
+    launch_res = ctrl.act(action="launch_app", command="notepad.exe", allow_dangerous=False)
+    assert not launch_res.ok and launch_res.error_code == "launch_disabled"
+
+    # Password managers are protected interaction surfaces
+    assert ctrl.guard.check_protected_interaction("1Password.exe", "1Password") is not None
+    assert ctrl.guard.check_protected_interaction("Bitwarden.exe", "Bitwarden") is not None

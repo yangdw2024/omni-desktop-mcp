@@ -1676,6 +1676,9 @@ class WindowsDesktopBackend(DesktopBackend):
                 details={"pid": proc.pid, "command": command},
             )
         except FileNotFoundError:
+            # Disallow URI scheme handlers (e.g. ms-msdt:, file:, http:) in ShellExecute fallback when args are given or URI looks unsafe
+            if args or "://" in command or command.lower().startswith(("ms-", "shell:")):
+                return ActionResult(ok=False, action="launch_app", error_code="launch_failed", message=f"Executable '{command}' not found on PATH.")
             try:
                 os.startfile(command)  # type: ignore[attr-defined]
                 return ActionResult(ok=True, action="launch_app", delivery_used="background", message=f"Started '{command}' via ShellExecute.")

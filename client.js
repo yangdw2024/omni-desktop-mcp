@@ -47,6 +47,25 @@ window.__ModuleLoader__.load({
 
     function BundleConfigCard({ ctx }) {
       const [copied, setCopied] = React.useState(false);
+      const [, setLocaleTick] = React.useState(0);
+      const timerRef = React.useRef(null);
+
+      React.useEffect(() => {
+        if (typeof ctx?.locale?.subscribe === 'function') {
+          return ctx.locale.subscribe(() => setLocaleTick((v) => v + 1));
+        }
+        return undefined;
+      }, []);
+
+      React.useEffect(() => {
+        return () => {
+          if (timerRef.current !== null) {
+            clearTimeout(timerRef.current);
+            timerRef.current = null;
+          }
+        };
+      }, []);
+
       const c = getCopy(ctx);
 
       const cardStyle = {
@@ -97,7 +116,11 @@ window.__ModuleLoader__.load({
         try {
           navigator?.clipboard?.writeText?.(c.installCmd);
           setCopied(true);
-          setTimeout(() => setCopied(false), 1800);
+          if (timerRef.current !== null) clearTimeout(timerRef.current);
+          timerRef.current = setTimeout(() => {
+            timerRef.current = null;
+            setCopied(false);
+          }, 1800);
         } catch {
           // ignore clipboard denial
         }
@@ -130,9 +153,7 @@ window.__ModuleLoader__.load({
           ctx.slots.register(
             {
               name: 'plugins.bundle.config',
-              id: 'omni-desktop-mcp-bundle-config',
               key: PKG_NAME,
-              order: 10,
             },
             () => h(BundleConfigCard, { ctx }),
           ),

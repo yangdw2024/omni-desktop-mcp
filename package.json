@@ -1,6 +1,6 @@
 {
   "name": "@yangdw2024/omni-desktop-mcp",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "description": "DeepSeek Harness bundle for Omni-Desktop-MCP: fast Windows UIA tree diffs, PrintWindow background capture, RapidOCR/WinRT OCR, OpenCV icon template matching, SoM grid, Macro v2 playbooks, rich clipboard, HTTP Bearer auth, and JSONL audit logs.",
   "keywords": [
@@ -42,6 +42,9 @@
     "README.md",
     "LICENSE"
   ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.1 <0.4.0-0"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

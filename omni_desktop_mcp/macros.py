@@ -169,7 +169,7 @@ class MacroRecorder:
             "timeout_sec",
             "stable_ms",
             "delivery",
-            "clipboard_op",
+            "clipboard_op_name",
             "files",
             "image_path",
         ):

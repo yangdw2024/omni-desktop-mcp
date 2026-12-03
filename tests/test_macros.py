@@ -145,3 +145,70 @@ def test_macro_v2_conditions_retries_and_continue(tmp_path):
     assert "skipped" in logs[0]
     assert "OK" in logs[1] and backend.clicks == 2
     assert "ignored_error:window_not_found" in logs[2]
+
+
+def test_batch_and_macro_cannot_escalate_allow_dangerous_or_spoof_audit_root(tmp_path):
+    class _DummyBackend:
+        platform_name = "dummy"
+        def health(self): return {"platform": "dummy"}
+        def is_emergency_stop_pressed(self): return False
+        def get_screen_size(self): return (1920, 1080)
+        def list_windows(self): return []
+        def get_foreground_window(self): return None
+        def resolve_window(self, q, r): return None
+        def hotkey(self, w, keys, restore_focus=True):
+            return ActionResult(ok=True, action="hotkey", delivery_used="foreground")
+
+    ctrl = OmniDesktopController(backend=_DummyBackend(), macro_dir=tmp_path, audit_dir=tmp_path / "audit")  # type: ignore[arg-type]
+
+    # Step tries to escalate allow_dangerous=True and spoof _audit_root=True while outer allow_dangerous=False
+    batch_res = ctrl.act(
+        action="batch",
+        allow_dangerous=False,
+        steps=[
+            {"action": "hotkey", "keys": ["ctrl", "alt", "del"], "allow_dangerous": True, "_audit_root": True},
+        ],
+    )
+    assert not batch_res.ok
+    assert "blocked_dangerous_hotkey" in batch_res.message
+
+    # Same escalation inside saved macro must also be blocked when outer allow_dangerous=False
+    assert ctrl.act(
+        action="macro_save",
+        macro_name="esc_attempt",
+        steps=[{"action": "hotkey", "keys": ["alt", "f4"], "allow_dangerous": True, "_audit_root": True}],
+    ).ok
+    macro_res = ctrl.act(action="macro_run", macro_name="esc_attempt", allow_dangerous=False)
+    assert not macro_res.ok
+    assert "blocked_dangerous_hotkey" in macro_res.message
+
+
+def test_clipboard_macro_record_and_replay(tmp_path, monkeypatch):
+    import omni_desktop_mcp.server as srv_mod
+
+    seen: list[tuple[str, str | None]] = []
+
+    def _fake_clipboard(op, text=None, files=None, image_path=None):
+        seen.append((op, text))
+        return ActionResult(ok=True, action="clipboard", delivery_used="clipboard", message="ok")
+
+    monkeypatch.setattr(srv_mod, "clipboard_op", _fake_clipboard)
+
+    class _DummyBackend:
+        platform_name = "dummy"
+        def health(self): return {"platform": "dummy"}
+        def is_emergency_stop_pressed(self): return False
+
+    ctrl = OmniDesktopController(backend=_DummyBackend(), macro_dir=tmp_path, audit_dir=tmp_path / "audit")  # type: ignore[arg-type]
+    assert ctrl.act(action="macro_record_start").ok
+    assert ctrl.act(action="clipboard", clipboard_op_name="set_text", text="hello-clipboard").ok
+    stop_res = ctrl.act(action="macro_record_stop")
+    assert stop_res.ok
+    recorded = json.loads(stop_res.details["steps"])
+    assert recorded[0]["clipboard_op_name"] == "set_text"
+    assert "clipboard_op" not in recorded[0]
+
+    assert ctrl.act(action="macro_save", macro_name="clip_macro", steps=recorded).ok
+    replay_res = ctrl.act(action="macro_run", macro_name="clip_macro")
+    assert replay_res.ok, replay_res.to_text()
+    assert seen == [("set_text", "hello-clipboard"), ("set_text", "hello-clipboard")]

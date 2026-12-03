@@ -6,6 +6,7 @@ import argparse
 import base64
 import io
 import json
+import os
 import re
 import sys
 import time
@@ -621,8 +622,59 @@ class OmniDesktopController:
 
         return True
 
+    _ALLOWED_STEP_FIELDS: frozenset[str] = frozenset({
+        "action",
+        "target",
+        "window",
+        "snapshot_id",
+        "delivery",
+        "restore_focus",
+        "text",
+        "clear_first",
+        "keys",
+        "key",
+        "delta",
+        "horizontal",
+        "to",
+        "duration_ms",
+        "state",
+        "command",
+        "args",
+        "query",
+        "control_type",
+        "match_index",
+        "sub_action",
+        "timeout_sec",
+        "stable_ms",
+        "region",
+        "template_path",
+        "template_name",
+        "threshold",
+        "clipboard_op_name",
+        "clipboard_op",
+        "files",
+        "image_path",
+        "verify",
+        "ocr_engine",
+    })
+
     def _run_step_with_v2_controls(self, step: dict[str, Any], **overrides: Any) -> tuple[ActionResult, str]:
         """Execute a Macro v2 / Batch step supporting condition, retries, retry_delay_ms, and on_error."""
+        if not isinstance(step, dict):
+            return ActionResult(ok=False, action="step", error_code="invalid_args", message="Step must be an object."), "invalid_args"
+
+        step_action = str(step.get("action", "")).strip().lower()
+        if step_action in {"batch", "macro_run"}:
+            return (
+                ActionResult(
+                    ok=False,
+                    action=step_action,
+                    error_code="blocked_nested_batch",
+                    message=f"Nested '{step_action}' inside batch/macro_run is disallowed.",
+                ),
+                "blocked_nested_batch",
+            )
+
         cond = step.get("condition")
         if isinstance(cond, dict) and cond and not self._eval_condition(cond):
             return ActionResult(ok=True, action=str(step.get("action")), delivery_used="none", message="Condition false; skipped."), "skipped"
@@ -631,13 +683,22 @@ class OmniDesktopController:
         delay_ms = max(50, int(step.get("retry_delay_ms", 300)))
         on_error = str(step.get("on_error", "stop")).strip().lower()
 
-        clean_step = {
+        clean_step: dict[str, Any] = {
             k: v
             for k, v in step.items()
-            if k not in {"condition", "retries", "retry_delay_ms", "on_error"}
+            if k in self._ALLOWED_STEP_FIELDS
         }
-        for k, v in overrides.items():
-            clean_step.setdefault(k, v)
+        # Normalize legacy recorded clipboard steps (`clipboard_op` -> `clipboard_op_name`)
+        if "clipboard_op" in clean_step:
+            clean_step.setdefault("clipboard_op_name", clean_step.pop("clipboard_op"))
+
+        # Strict outer-bound enforcement: substeps can NEVER escalate allow_dangerous or spoof _audit_root.
+        outer_allow = bool(overrides.get("allow_dangerous", False))
+        step_allow = bool(step.get("allow_dangerous", True))
+        clean_step["allow_dangerous"] = outer_allow and step_allow
+        clean_step["_audit_root"] = False
+        if "ocr_engine" in overrides:
+            clean_step["ocr_engine"] = overrides["ocr_engine"]
 
         last_res: ActionResult | None = None
         for attempt in range(retries + 1):
@@ -649,6 +710,7 @@ class OmniDesktopController:
                 "blocked_dangerous_key",
                 "blocked_dangerous_command",
                 "blocked_protected_window",
+                "launch_disabled",
                 "rate_limited",
                 "emergency_stop",
             }:
@@ -838,7 +900,7 @@ class OmniDesktopController:
             except Exception as exc:
                 return ActionResult(ok=False, action="clipboard", error_code="clipboard_error", message=str(exc))
             if res.ok and op in {"set_text", "set_files", "set_image"}:
-                self.recorder.record_step("clipboard", {"clipboard_op": op, "text": text, "files": files, "image_path": image_path})
+                self.recorder.record_step("clipboard", {"clipboard_op_name": op, "text": text, "files": files, "image_path": image_path})
             return res
 
         # --- Capture Icon Template ---
@@ -1123,6 +1185,21 @@ class OmniDesktopController:
         if act_name == "launch_app":
             if not command:
                 return ActionResult(ok=False, action="launch_app", error_code="invalid_args", message="Missing 'command' for launch_app.")
+            if os.environ.get("OMNI_DESKTOP_DISABLE_LAUNCH", "").strip().lower() in {"1", "true", "yes"}:
+                return ActionResult(
+                    ok=False,
+                    action="launch_app",
+                    error_code="launch_disabled",
+                    message="launch_app is disabled by OMNI_DESKTOP_DISABLE_LAUNCH.",
+                )
+            allow_launch_env = os.environ.get("OMNI_DESKTOP_ALLOW_LAUNCH", "").strip().lower() in {"1", "true", "yes"}
+            if not allow_dangerous and not allow_launch_env:
+                return ActionResult(
+                    ok=False,
+                    action="launch_app",
+                    error_code="launch_disabled",
+                    message="launch_app is gated by default in MCP mode. Pass allow_dangerous=true or set OMNI_DESKTOP_ALLOW_LAUNCH=1 after user confirmation.",
+                )
             cmd_blk = self.guard.check_launch_command(command, allow_dangerous=allow_dangerous)
             if cmd_blk:
                 return ActionResult(ok=False, action="launch_app", error_code="blocked_dangerous_command", message=cmd_blk)
@@ -1408,7 +1485,7 @@ def build_mcp_server(controller: OmniDesktopController | None = None) -> MCPServ
             "or action='batch' / Macro v2 playbooks (macro_save / macro_run with condition/retries/on_error). "
             "For icon-only toolbars use template_path or grid=true ('grid:A1'); for slow renders use wait_until_stable; "
             "for multi-file paste into apps use action='clipboard' (set_files / set_image). "
-            "Always prefer a dedicated API/Skill (Origin COM, MolForge workbench, Visio COM) when one exists."
+            "Always prefer a dedicated CLI, API, or Skill when one exists for the target application."
         ),
     )
 
