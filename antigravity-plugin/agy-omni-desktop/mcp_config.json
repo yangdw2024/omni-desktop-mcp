@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "agy-omni-desktop": {
+      "command": "python",
+      "args": ["-m", "omni_desktop_mcp"],
+      "env": {
+        "PYTHONIOENCODING": "utf-8"
+      }
+    }
+  }
+}

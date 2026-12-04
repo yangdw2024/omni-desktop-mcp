@@ -1,0 +1,18 @@
+{
+  "command": "node",
+  "args": ["server.mjs"],
+  "display_name": "Omni Desktop",
+  "description": "Windows desktop visual inspector (COM UIA tree, 0-focus-steal PrintWindow preview, SoM grid), Macro v2 playbook runner, and real-time JSONL safety audit console.",
+  "has_web_ui": true,
+  "restart_policy": "always",
+  "ui_config": {
+    "display_name": "Omni Desktop",
+    "views": [
+      {
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "path": "/",
+        "title": "Omni Desktop"
+      }
+    ]
+  }
+}

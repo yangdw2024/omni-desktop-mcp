@@ -132,10 +132,13 @@ def main(argv: list[str] | None = None) -> int:
 
     json_targets: list[tuple[str, Path]] = []
     if "agy" in only:
-        json_targets += [
-            ("agy mcp_config", home / ".gemini" / "antigravity" / "mcp_config.json"),
-            ("agy settings", home / ".gemini" / "settings.json"),
-        ]
+        json_targets.append(("agy mcp_config", home / ".gemini" / "config" / "mcp_config.json"))
+        legacy_agy = home / ".gemini" / "antigravity" / "mcp_config.json"
+        if legacy_agy.exists():
+            json_targets.append(("agy legacy mcp_config", legacy_agy))
+        legacy_settings = home / ".gemini" / "settings.json"
+        if legacy_settings.exists():
+            json_targets.append(("agy settings", legacy_settings))
     if "trae" in only:
         json_targets.append(("trae-cn mcp", appdata / "Trae CN" / "User" / "mcp.json"))
 

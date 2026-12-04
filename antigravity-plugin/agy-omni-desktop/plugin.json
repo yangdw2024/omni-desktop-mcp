@@ -1,0 +1,12 @@
+{
+  "name": "agy-omni-desktop",
+  "displayName": "Omni Desktop Control",
+  "version": "0.4.0",
+  "description": "Industrial Windows desktop automation & Demo Studio for Antigravity 2.0: fast COM UIA tree diffs, 0-focus-steal PrintWindow background capture, window-scoped GIF/MP4 & keyframe PNG recording, dual RapidOCR+WinRT OCR, OpenCV icon template matching, SoM grid, Macro v2 playbooks, and a live Sidecar visual inspector & safety audit console.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Scan visible desktop windows and inspect a background window with COM UIA + SoM grid without stealing focus",
+    "Automate a desktop app action using semantic find_and_act or OpenCV template matching with safety guardrails",
+    "List, dry-run, or manage saved Macro v2 desktop playbooks and inspect the JSONL safety audit log"
+  ]
+}

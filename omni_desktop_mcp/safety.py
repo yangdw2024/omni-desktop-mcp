@@ -30,6 +30,7 @@ DANGEROUS_SINGLE_KEYS: set[str] = {
 }
 
 PROTECTED_PROCESS_KEYWORDS: tuple[str, ...] = (
+    "antigravity.exe",
     "deepseek harness",
     "explorer.exe",
     "csrss.exe",
@@ -109,6 +110,9 @@ PASSIVE_OR_META_ACTIONS: set[str] = {
     "macro_delete",
     "macro_run",
     "batch",
+    "record_start",
+    "record_keyframe",
+    "record_stop",
 }
 
 

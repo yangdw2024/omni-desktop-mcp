@@ -1,7 +1,7 @@
 ---
 name: omni-desktop-control
 slug: omni-desktop-control
-version: 0.3.0
+version: 0.4.0
 displayName: Omni Desktop Control (Windows MCP)
 summary: "Industrial Windows desktop GUI automation via Omni-Desktop-MCP: fast COM UIA diffs, PrintWindow background capture, dual RapidOCR+WinRT OCR, OpenCV icon template matching, SoM grid, wait_until_stable, Macro v2 conditional playbooks, CF_HDROP rich clipboard, HTTP Bearer auth, and JSONL audit logs."
 description: "Industrial desktop GUI automation through the Omni-Desktop-MCP server (desktop_observe, desktop_act, desktop_status). Use when you must operate or inspect a native desktop application that has no CLI, API, or dedicated skill, using COM UIA trees, PrintWindow capture, dual OCR, OpenCV icon templates, SoM grid, Macro v2 playbooks, and rich clipboard."
@@ -10,7 +10,7 @@ license: MIT
 homepage: https://github.com/yangdw2024/omni-desktop-mcp
 ---
 
-# Omni-Desktop Control (v0.3)
+# Omni-Desktop Control (v0.4)
 
 ## Setup (if `desktop_observe` is not yet registered)
 
@@ -46,6 +46,10 @@ Before clicking pixels, check whether the target application has a scriptable in
 4. **Macro v2 Playbooks (conditions, retries, error tolerance)**:
    - Steps inside `macro_save` / `batch` support `condition` (`exists_window`, `exists_query`, `not_exists_query`), `retries` + `retry_delay_ms`, and `on_error: "stop" | "continue"`, plus `{{var}}` placeholders and `dry_run=true`.
    - Record live flows via `macro_record_start` → actions → `macro_record_stop` (transient refs auto-generalize to semantic `find_and_act`).
-5. **Audit & safety**:
+5. **Demo Studio (window-scoped GIF/MP4 + keyframe PNGs for GitHub READMEs)**:
+   - Start background window recording (0 focus steal, static-frame dedup): `desktop_act(action="record_start", window="...", fps=6, max_width=1280, record_format="both", output_dir="docs/screenshots")`
+   - Save keyframe screenshots during a walkthrough: `desktop_act(action="record_keyframe", window="...", label="01_main_ui", caption=true)`
+   - Stop & export GIF + MP4 (when `ffmpeg` is on PATH) + `README_SNIPPET.md`: `desktop_act(action="record_stop")`; list past runs via `desktop_status(command="recordings")`.
+6. **Audit & safety**:
    - Inspect recent operations and metrics via `desktop_status(command="audit")` (rotating JSONL under `~/.omni-desktop/audit/actions.jsonl`; typed text is length-masked, never logged raw).
    - Dangerous hotkeys (`Ctrl+Alt+Del`, `Win+L`, `Shift+Del`, `Alt+F4`) and closing protected windows remain blocked unless `allow_dangerous=true` is explicitly authorized. Holding `Esc` aborts between steps.

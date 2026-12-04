@@ -1,4 +1,4 @@
-"""Omni-Desktop-MCP Server v0.3.0: 3 stable tools (desktop_observe, desktop_act, desktop_status)."""
+"""Omni-Desktop-MCP Server v0.4.0: 3 stable tools (desktop_observe, desktop_act, desktop_status)."""
 
 from __future__ import annotations
 
@@ -34,6 +34,13 @@ from omni_desktop_mcp.backends.vision import (
 )
 from omni_desktop_mcp.macros import MacroRecorder, MacroStore, render_steps
 from omni_desktop_mcp.models import ActionResult, ElementNode, OcrItem, Rect, Snapshot, WindowInfo
+from omni_desktop_mcp.recorder import (
+    capture_keyframe_image,
+    get_recording_status,
+    list_recordings,
+    start_recording_worker,
+    stop_recording_worker,
+)
 from omni_desktop_mcp.safety import SafetyGuard
 from omni_desktop_mcp.snapshot_store import SnapshotStore
 
@@ -772,6 +779,13 @@ class OmniDesktopController:
         vars: dict[str, Any] | None = None,
         dry_run: bool = False,
         ocr_engine: str = "auto",
+        fps: int = 6,
+        max_width: int = 1280,
+        record_format: str = "both",
+        output_dir: str | None = None,
+        label: str | None = None,
+        caption: bool = False,
+        grid: bool = False,
         _audit_root: bool = True,
     ) -> ActionResult:
         t0 = time.perf_counter()
@@ -815,6 +829,13 @@ class OmniDesktopController:
             vars=vars,
             dry_run=dry_run,
             ocr_engine=ocr_engine,
+            fps=fps,
+            max_width=max_width,
+            record_format=record_format,
+            output_dir=output_dir,
+            label=label,
+            caption=caption,
+            grid=grid,
         )
         if _audit_root:
             self.audit.record(
@@ -872,8 +893,90 @@ class OmniDesktopController:
         vars: dict[str, Any] | None,
         dry_run: bool,
         ocr_engine: str,
+        fps: int = 6,
+        max_width: int = 1280,
+        record_format: str = "both",
+        output_dir: str | None = None,
+        label: str | None = None,
+        caption: bool = False,
+        grid: bool = False,
     ) -> ActionResult:
         act_name = action.strip().lower()
+
+        if act_name == "record_start":
+            resolved_handle: int | None = None
+            resolved_win_str: str | None = None
+            if window is not None:
+                w = self.backend.resolve_window(window, self.store.resolve_window_ref)
+                if w is None:
+                    return ActionResult(
+                        ok=False,
+                        action="record_start",
+                        error_code="window_not_found",
+                        message=f"Could not match window '{window}' to record.",
+                    )
+                resolved_handle = w.handle
+                resolved_win_str = w.process_name or w.title
+            res_rec = start_recording_worker(
+                window=resolved_win_str,
+                handle=resolved_handle,
+                fps=fps,
+                max_width=max_width,
+                fmt=record_format,
+                name=label or macro_name or resolved_win_str,
+                output_dir=output_dir,
+            )
+            return ActionResult(
+                ok=bool(res_rec.get("ok")),
+                action="record_start",
+                delivery_used="background",
+                message=(
+                    f"Started Demo Studio recording session '{res_rec.get('session_id')}'."
+                    if res_rec.get("ok")
+                    else str(res_rec.get("error") or "record_start failed")
+                ),
+                details=res_rec,
+                error_code=None if res_rec.get("ok") else "record_start_failed",
+            )
+
+        if act_name == "record_keyframe":
+            out_path = Path(output_dir).expanduser().resolve() if output_dir else None
+            res_kf = capture_keyframe_image(
+                backend=self.backend,
+                window=window,
+                label=label or "keyframe",
+                output_dir=out_path,
+                max_width=max_width,
+                grid=grid,
+                caption=caption,
+            )
+            return ActionResult(
+                ok=bool(res_kf.get("ok")),
+                action="record_keyframe",
+                delivery_used="background",
+                message=(
+                    f"Saved keyframe PNG: {res_kf['keyframe']['path']}"
+                    if res_kf.get("ok")
+                    else str(res_kf.get("error") or "record_keyframe failed")
+                ),
+                details=res_kf.get("keyframe", res_kf),
+                error_code=None if res_kf.get("ok") else "record_keyframe_failed",
+            )
+
+        if act_name == "record_stop":
+            res_stop = stop_recording_worker()
+            return ActionResult(
+                ok=bool(res_stop.get("ok")),
+                action="record_stop",
+                delivery_used="background",
+                message=(
+                    f"Recording finished: {res_stop.get('session_dir')}"
+                    if res_stop.get("ok")
+                    else str(res_stop.get("error") or "record_stop failed")
+                ),
+                details=res_stop,
+                error_code=None if res_stop.get("ok") else "record_stop_failed",
+            )
 
         if self.backend.is_emergency_stop_pressed():
             return ActionResult(
@@ -1451,6 +1554,15 @@ class OmniDesktopController:
             )
         if cmd == "audit":
             return json.dumps(self.audit.recent(limit=20), ensure_ascii=False, indent=2)
+        if cmd == "recordings":
+            return json.dumps(
+                {
+                    "active": get_recording_status(),
+                    **list_recordings(),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
 
         macro_list = self.macros.list_macros()
         audit_summary = self.audit.recent(limit=5)
@@ -1469,6 +1581,7 @@ class OmniDesktopController:
                 "ok_count": audit_summary["ok_count"],
                 "error_count": audit_summary["error_count"],
             },
+            "recording": get_recording_status(),
             "safety": self.guard.describe_policy(),
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)
@@ -1567,6 +1680,9 @@ def build_mcp_server(controller: OmniDesktopController | None = None) -> MCPServ
             "macro_save",
             "macro_run",
             "macro_delete",
+            "record_start",
+            "record_keyframe",
+            "record_stop",
         ],
         target: str | dict[str, int] | None = None,
         window: str | int | None = None,
@@ -1609,6 +1725,13 @@ def build_mcp_server(controller: OmniDesktopController | None = None) -> MCPServ
         macro_params: list[str] | None = None,
         vars: dict[str, Any] | None = None,
         dry_run: bool = False,
+        fps: int = 6,
+        max_width: int = 1280,
+        record_format: Literal["gif", "mp4", "both"] = "both",
+        output_dir: str | None = None,
+        label: str | None = None,
+        caption: bool = False,
+        grid: bool = False,
     ) -> list[types.TextContent | types.ImageContent]:
         return ctrl.act_and_observe(
             observe_after=observe_after,
@@ -1653,14 +1776,21 @@ def build_mcp_server(controller: OmniDesktopController | None = None) -> MCPServ
             macro_params=macro_params,
             vars=vars,
             dry_run=dry_run,
+            fps=fps,
+            max_width=max_width,
+            record_format=record_format,
+            output_dir=output_dir,
+            label=label,
+            caption=caption,
+            grid=grid,
         )
 
     @server.tool(
         name="desktop_status",
-        description="Inspect Omni-Desktop-MCP health, vision/OCR capabilities, saved macros ('macros'), JSONL audit log ('audit'), safety policy ('policy'), or reset guards.",
+        description="Inspect Omni-Desktop-MCP health, vision/OCR capabilities, saved macros ('macros'), Demo Studio recordings ('recordings'), JSONL audit log ('audit'), safety policy ('policy'), or reset guards.",
     )
     def desktop_status(
-        command: Literal["health", "policy", "macros", "audit", "reset_guard", "clear_snapshots"] = "health",
+        command: Literal["health", "policy", "macros", "recordings", "audit", "reset_guard", "clear_snapshots"] = "health",
     ) -> str:
         return ctrl.status(command=command)
 

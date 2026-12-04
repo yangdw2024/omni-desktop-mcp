@@ -83,6 +83,16 @@ omni-desktop-mcp-install --apply  # backs up existing configs (*.bak-*) before w
 
 Supports Antigravity (`~/.gemini`), Codex (`~/.codex/config.toml`), Trae CN, and installs the bundled `omni-desktop-control` skill. Generic snippets are in [`clients/doubao-mcp.json`](clients/doubao-mcp.json).
 
+### Antigravity 2.0 Native Plugin (`agy-omni-desktop`)
+
+A full Antigravity 2.0 Sidecar + MCP + Skill plugin lives in [`antigravity-plugin/`](antigravity-plugin/README.md) (no CDP flags required):
+
+```powershell
+.\antigravity-plugin\install.bat
+```
+
+Includes a live Auxiliary Pane for background `PrintWindow` window inspection, COM UIA tree + SoM grid preview, Macro v2 dry-run/execution, and real-time JSONL safety audit logs.
+
 ### DeepSeek Harness (DSH) Bundle
 
 Install the companion npm bundle `@yangdw2024/omni-desktop-mcp` (zero external npm runtime dependencies; includes a native Plugins configuration card using DSH theme tokens):
