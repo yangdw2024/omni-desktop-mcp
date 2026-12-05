@@ -1,7 +1,7 @@
 ---
 name: omni-desktop-control
 slug: omni-desktop-control
-version: 0.4.0
+version: 0.4.1
 displayName: Omni Desktop Control (Windows MCP)
 summary: "Industrial Windows desktop GUI automation via Omni-Desktop-MCP: fast COM UIA diffs, PrintWindow background capture, dual RapidOCR+WinRT OCR, OpenCV icon template matching, SoM grid, wait_until_stable, Macro v2 conditional playbooks, CF_HDROP rich clipboard, HTTP Bearer auth, and JSONL audit logs."
 description: "Industrial desktop GUI automation through the Omni-Desktop-MCP server (desktop_observe, desktop_act, desktop_status). Use when you must operate or inspect a native desktop application that has no CLI, API, or dedicated skill, using COM UIA trees, PrintWindow capture, dual OCR, OpenCV icon templates, SoM grid, Macro v2 playbooks, and rich clipboard."

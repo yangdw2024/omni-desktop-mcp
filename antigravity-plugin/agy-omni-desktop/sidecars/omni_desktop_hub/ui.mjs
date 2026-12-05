@@ -8,28 +8,28 @@ export function createSidecarHtml() {
   <script src="/preload.js"></script>
   <style>
     :root {
-      --bg: var(--background, #0d1117);
-      --fg: var(--foreground, #e6edf3);
-      --muted: color-mix(in srgb, var(--foreground, #e6edf3) 68%, transparent);
-      --card: color-mix(in srgb, var(--foreground, #e6edf3) 5%, var(--bg));
-      --card-hover: color-mix(in srgb, var(--foreground, #e6edf3) 10%, var(--bg));
-      --border: color-mix(in srgb, var(--foreground, #e6edf3) 15%, transparent);
-      --accent: #3b82f6;
-      --accent-soft: rgba(59, 130, 246, 0.16);
-      --ok: #10b981;
-      --ok-soft: rgba(16, 185, 129, 0.15);
-      --warn: #f59e0b;
-      --warn-soft: rgba(245, 158, 11, 0.15);
-      --err: #ef4444;
-      --err-soft: rgba(239, 68, 68, 0.16);
-      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --od-bg: var(--background, #0d1117);
+      --od-fg: var(--foreground, #e6edf3);
+      --od-muted: color-mix(in srgb, var(--foreground, #e6edf3) 76%, transparent);
+      --od-card: color-mix(in srgb, var(--foreground, #e6edf3) 5%, var(--od-bg));
+      --od-card-hover: color-mix(in srgb, var(--foreground, #e6edf3) 10%, var(--od-bg));
+      --od-border: color-mix(in srgb, var(--foreground, #e6edf3) 15%, transparent);
+      --od-accent: #3b82f6;
+      --od-accent-soft: rgba(59, 130, 246, 0.16);
+      --od-ok: #10b981;
+      --od-ok-soft: rgba(16, 185, 129, 0.15);
+      --od-warn: #f59e0b;
+      --od-warn-soft: rgba(245, 158, 11, 0.15);
+      --od-err: #ef4444;
+      --od-err-soft: rgba(239, 68, 68, 0.16);
+      --od-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
       padding: 0;
-      background: var(--bg);
-      color: var(--fg);
+      background: var(--od-bg);
+      color: var(--od-fg);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       font-size: 12.5px;
       line-height: 1.45;
@@ -42,8 +42,8 @@ export function createSidecarHtml() {
       justify-content: space-between;
       gap: 8px;
       padding: 10px 12px;
-      border-bottom: 1px solid var(--border);
-      background: var(--card);
+      border-bottom: 1px solid var(--od-border);
+      background: var(--od-card);
       flex-shrink: 0;
     }
     .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -56,19 +56,19 @@ export function createSidecarHtml() {
       border-radius: 999px;
       font-size: 11px;
       font-weight: 500;
-      border: 1px solid var(--border);
-      background: var(--card);
+      border: 1px solid var(--od-border);
+      background: var(--od-card);
       white-space: nowrap;
     }
-    .pill.ok { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
-    .pill.warn { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
-    .pill.err { color: var(--err); background: var(--err-soft); border-color: transparent; }
-    .pill.info { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+    .pill.ok { color: var(--od-ok); background: var(--od-ok-soft); border-color: transparent; }
+    .pill.warn { color: var(--od-warn); background: var(--od-warn-soft); border-color: transparent; }
+    .pill.err { color: var(--od-err); background: var(--od-err-soft); border-color: transparent; }
+    .pill.info { color: var(--od-accent); background: var(--od-accent-soft); border-color: transparent; }
     .rec-dot {
       width: 8px;
       height: 8px;
       border-radius: 50%;
-      background: var(--err);
+      background: var(--od-err);
       display: inline-block;
       animation: pulse 1.1s infinite ease-in-out;
     }
@@ -76,28 +76,28 @@ export function createSidecarHtml() {
     .top-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
     button {
       font: inherit;
-      color: var(--fg);
-      background: var(--card);
-      border: 1px solid var(--border);
+      color: var(--od-fg);
+      background: var(--od-card);
+      border: 1px solid var(--od-border);
       border-radius: 6px;
       padding: 4px 10px;
       cursor: pointer;
       transition: background 0.12s, border-color 0.12s;
       white-space: nowrap;
     }
-    button:hover:not(:disabled) { background: var(--card-hover); border-color: color-mix(in srgb, var(--fg) 30%, transparent); }
+    button:hover:not(:disabled) { background: var(--od-card-hover); border-color: color-mix(in srgb, var(--od-fg) 30%, transparent); }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
-    button.primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 500; }
+    button.primary { background: var(--od-accent); color: #fff; border-color: var(--od-accent); font-weight: 500; }
     button.primary:hover:not(:disabled) { filter: brightness(1.08); }
-    button.danger { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, transparent); }
-    button.danger:hover:not(:disabled) { background: var(--err-soft); }
-    button.rec-active { background: var(--err); color: #fff; border-color: var(--err); font-weight: 500; }
+    button.danger { color: var(--od-err); border-color: color-mix(in srgb, var(--od-err) 45%, transparent); }
+    button.danger:hover:not(:disabled) { background: var(--od-err-soft); }
+    button.rec-active { background: var(--od-err); color: #fff; border-color: var(--od-err); font-weight: 500; }
     button.sm { padding: 2px 8px; font-size: 11.5px; }
     .tabs {
       display: flex;
       gap: 2px;
       padding: 6px 12px 0;
-      border-bottom: 1px solid var(--border);
+      border-bottom: 1px solid var(--od-border);
       flex-shrink: 0;
       overflow-x: auto;
     }
@@ -107,16 +107,16 @@ export function createSidecarHtml() {
       border-bottom: 2px solid transparent;
       border-radius: 0;
       padding: 6px 10px;
-      color: var(--muted);
+      color: var(--od-muted);
       font-weight: 500;
     }
-    .tab.active { color: var(--fg); border-bottom-color: var(--accent); background: transparent; }
+    .tab.active { color: var(--od-fg); border-bottom-color: var(--od-accent); background: transparent; }
     .content { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
     .panel { display: none; flex-direction: column; gap: 10px; }
     .panel.active { display: flex; }
     .card {
-      background: var(--card);
-      border: 1px solid var(--border);
+      background: var(--od-card);
+      border: 1px solid var(--od-border);
       border-radius: 8px;
       padding: 10px;
       display: flex;
@@ -125,12 +125,12 @@ export function createSidecarHtml() {
     }
     .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .between { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-    .muted { color: var(--muted); font-size: 11.5px; }
-    .mono { font-family: var(--mono); font-size: 11.5px; }
+    .muted { color: var(--od-muted); font-size: 11.5px; }
+    .mono { font-family: var(--od-mono); font-size: 11.5px; }
     input[type="text"], select {
-      background: var(--bg);
-      color: var(--fg);
-      border: 1px solid var(--border);
+      background: var(--od-bg);
+      color: var(--od-fg);
+      border: 1px solid var(--od-border);
       border-radius: 6px;
       padding: 4px 8px;
       font: inherit;
@@ -143,16 +143,16 @@ export function createSidecarHtml() {
       justify-content: space-between;
       gap: 8px;
       padding: 6px 8px;
-      border: 1px solid var(--border);
+      border: 1px solid var(--od-border);
       border-radius: 6px;
-      background: var(--bg);
+      background: var(--od-bg);
       cursor: pointer;
     }
-    .win-item:hover { background: var(--card-hover); }
-    .win-item.selected { border-color: var(--accent); background: var(--accent-soft); }
+    .win-item:hover { background: var(--od-card-hover); }
+    .win-item.selected { border-color: var(--od-accent); background: var(--od-accent-soft); }
     .win-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .preview-box {
-      border: 1px solid var(--border);
+      border: 1px solid var(--od-border);
       border-radius: 6px;
       background: #05070a;
       overflow: hidden;
@@ -167,26 +167,26 @@ export function createSidecarHtml() {
       gap: 8px;
       padding: 5px 8px;
       border-radius: 6px;
-      border: 1px solid var(--border);
-      background: var(--bg);
+      border: 1px solid var(--od-border);
+      background: var(--od-bg);
       font-size: 11.5px;
     }
     .el-item.clickable { cursor: pointer; }
-    .el-item.clickable:hover { background: var(--card-hover); border-color: var(--accent); }
+    .el-item.clickable:hover { background: var(--od-card-hover); border-color: var(--od-accent); }
     .kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-    .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+    .kpi { background: var(--od-card); border: 1px solid var(--od-border); border-radius: 8px; padding: 8px 10px; }
     .kpi-val { font-size: 18px; font-weight: 700; margin-top: 2px; }
     .status-banner { padding: 7px 10px; border-radius: 6px; font-size: 12px; display: none; }
     .status-banner.show { display: block; }
-    .status-banner.ok { background: var(--ok-soft); color: var(--ok); }
-    .status-banner.err { background: var(--err-soft); color: var(--err); }
-    .status-banner.info { background: var(--accent-soft); color: var(--accent); }
+    .status-banner.ok { background: var(--od-ok-soft); color: var(--od-ok); }
+    .status-banner.err { background: var(--od-err-soft); color: var(--od-err); }
+    .status-banner.info { background: var(--od-accent-soft); color: var(--od-accent); }
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .thumb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
     .thumb-card {
-      border: 1px solid var(--border);
+      border: 1px solid var(--od-border);
       border-radius: 6px;
-      background: var(--bg);
+      background: var(--od-bg);
       padding: 6px;
       display: flex;
       flex-direction: column;
@@ -197,10 +197,10 @@ export function createSidecarHtml() {
       margin: 0;
       padding: 8px;
       border-radius: 6px;
-      background: var(--bg);
-      border: 1px solid var(--border);
+      background: var(--od-bg);
+      border: 1px solid var(--od-border);
       overflow-x: auto;
-      font-family: var(--mono);
+      font-family: var(--od-mono);
       font-size: 11px;
       white-space: pre-wrap;
       word-break: break-word;
@@ -374,8 +374,8 @@ export function createSidecarHtml() {
     <section class="panel" id="panel-audit">
       <div class="kpi-grid">
         <div class="kpi"><div class="muted" data-i18n="kpiTotal">总记录</div><div class="kpi-val" id="kpiTotal">0</div></div>
-        <div class="kpi"><div class="muted" data-i18n="kpiOk">成功</div><div class="kpi-val" style="color:var(--ok)" id="kpiOk">0</div></div>
-        <div class="kpi"><div class="muted" data-i18n="kpiErr">拦截/失败</div><div class="kpi-val" style="color:var(--err)" id="kpiErr">0</div></div>
+        <div class="kpi"><div class="muted" data-i18n="kpiOk">成功</div><div class="kpi-val" style="color:var(--od-ok)" id="kpiOk">0</div></div>
+        <div class="kpi"><div class="muted" data-i18n="kpiErr">拦截/失败</div><div class="kpi-val" style="color:var(--od-err)" id="kpiErr">0</div></div>
       </div>
       <div class="card">
         <div class="between">
