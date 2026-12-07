@@ -10,6 +10,8 @@
 > | macOS | Experimental stub only | Window listing & `screencapture` only; input actions return `unsupported_on_current_host`. Not tested on macOS hardware. |
 > | Linux | Experimental stub only | Basic `wmctrl`/`xdotool` wrapper; not tested on a Linux desktop. |
 
+![Omni-Desktop-MCP v0.5.0 Sidecar & Demo Studio v2 (Synthetic Virtual Cursor + Click Ripples)](docs/media/demo.gif)
+
 ![Background UIA Operation Demo (0 focus steal)](assets/demo-background-op.gif)
 
 ---
