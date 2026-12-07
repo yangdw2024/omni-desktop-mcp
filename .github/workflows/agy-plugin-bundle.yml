@@ -1,0 +1,107 @@
+# Antigravity plugin bundle publisher.
+# Source of truth: https://github.com/yangdw2024/agy-marketplace/blob/main/templates/agy-plugin-bundle.yml
+# Copy into a plugin repository as .github/workflows/agy-plugin-bundle.yml and set PLUGIN_DIR.
+#
+# On every pushed vX.Y.Z tag it builds a deterministic <plugin-name>-<version>.zip of PLUGIN_DIR
+# (plugin.json at the zip root), refuses to ship if plugin.json's version differs from the tag,
+# and attaches the zip and its .sha256 to that tag's release (waiting for a release workflow or a
+# manual `gh release create` to publish it, and creating it after 10 minutes if nobody did).
+# The tag trigger is used instead of `release: published` because releases created by another
+# workflow with GITHUB_TOKEN never fire `release` events.
+name: Antigravity Plugin Bundle
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to attach the bundle to (e.g. v1.2.3)"
+        required: true
+      ref:
+        description: "Git ref to build from (defaults to the tag)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: agy-plugin-bundle-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  PLUGIN_DIR: antigravity-plugin/agy-omni-desktop
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve tag and ref
+        id: meta
+        env:
+          EVENT_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_REF: ${{ inputs.ref }}
+        run: |
+          TAG="${EVENT_TAG:-$INPUT_TAG}"
+          REF="${INPUT_REF:-$TAG}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.ref }}
+
+      - name: Build deterministic bundle
+        id: build
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, zipfile
+
+          plugin_dir = pathlib.Path(os.environ["PLUGIN_DIR"])
+          manifest = json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8"))
+          name, version = manifest["name"], manifest["version"]
+          tag = os.environ["TAG"]
+          if tag.lstrip("v") != version:
+              raise SystemExit(f"plugin.json version {version} does not match release tag {tag}")
+
+          skip_dirs = {"__pycache__", "node_modules", ".pytest_cache", ".ruff_cache"}
+          files = sorted(
+              p for p in plugin_dir.rglob("*")
+              if p.is_file() and not (set(p.relative_to(plugin_dir).parts) & skip_dirs)
+              and p.suffix not in {".pyc", ".log"}
+          )
+          out = pathlib.Path("dist-bundle") / f"{name}-{version}.zip"
+          out.parent.mkdir(parents=True, exist_ok=True)
+          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for p in files:
+                  info = zipfile.ZipInfo(p.relative_to(plugin_dir).as_posix(), date_time=(1980, 1, 1, 0, 0, 0))
+                  info.external_attr = 0o644 << 16
+                  info.compress_type = zipfile.ZIP_DEFLATED
+                  zf.writestr(info, p.read_bytes())
+          digest = hashlib.sha256(out.read_bytes()).hexdigest()
+          pathlib.Path(str(out) + ".sha256").write_text(f"{digest}  {out.name}\n", encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"zip={out}\nsha256={digest}\n")
+          print(f"{out} ({len(files)} files) sha256={digest}")
+          PY
+
+      - name: Attach bundle to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          ZIP: ${{ steps.build.outputs.zip }}
+        run: |
+          for i in $(seq 1 40); do
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then break; fi
+            if [ "$i" -eq 40 ]; then
+              echo "No release for $TAG after 10 minutes; creating one."
+              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$TAG"
+              break
+            fi
+            sleep 15
+          done
+          gh release upload "$TAG" "$ZIP" "$ZIP.sha256" --clobber --repo "$GITHUB_REPOSITORY"
