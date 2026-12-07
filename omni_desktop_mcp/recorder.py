@@ -1,4 +1,14 @@
-"""Window-scoped background Demo Studio recorder (animated GIF, optional ffmpeg MP4, and keyframe PNGs)."""
+"""Demo Studio recorder: streaming window capture, synthetic cursor overlay, preset exports, keyframes.
+
+Pipeline (FFmpeg available):
+    capture (Windows Graphics Capture, or PrintWindow fallback) at a constant frame rate
+      -> raw frames piped into FFmpeg -> master.mp4          (constant memory, hardware encoder)
+    stop -> overlay pass: synthetic cursor / clicks / keys / captions from events.jsonl -> demo.mp4
+         -> exports: demo GIF (palettegen) and any requested platform presets, each probed + checked
+         -> contact_sheet.png, captions.srt, README_SNIPPET.md
+
+Without FFmpeg the worker falls back to an in-memory, de-duplicated PIL GIF.
+"""
 
 from __future__ import annotations
 
@@ -6,10 +16,8 @@ import argparse
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,15 +25,22 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
+from omni_desktop_mcp.action_events import emit_action_event
 from omni_desktop_mcp.backends import create_backend
 from omni_desktop_mcp.backends.base import DesktopBackend
 from omni_desktop_mcp.backends.ocr import compute_frame_hash
 from omni_desktop_mcp.backends.vision import draw_som_grid
+from omni_desktop_mcp.media.capture import open_source, to_image
+from omni_desktop_mcp.media.ffmpeg_tools import contact_sheet, ffprobe_info, find_ffmpeg
+from omni_desktop_mcp.media.overlay import OverlayRenderer, OverlayStyle, Timeline, load_events, write_srt
+from omni_desktop_mcp.media.pipeline import RawStreamEncoder, compose, export_preset, fit_size, legacy_frames_to_mp4
+from omni_desktop_mcp.media.presets import get_preset, parse_preset_list
 from omni_desktop_mcp.models import Rect, WindowInfo
-
 
 SLUG_RE = re.compile(r"[^A-Za-z0-9_-]+")
 VALID_FORMATS = {"gif", "mp4", "both"}
+VALID_CAPTURE = {"auto", "window", "screen", "printwindow"}
+MAX_FPS = 30
 
 
 def default_recordings_dir() -> Path:
@@ -37,11 +52,11 @@ def default_recordings_dir() -> Path:
 
 def sanitize_slug(raw: str | None, fallback: str = "demo") -> str:
     cleaned = SLUG_RE.sub("_", (raw or "").strip()).strip("_")
-    return (cleaned[:48] if cleaned else fallback)
+    return cleaned[:48] if cleaned else fallback
 
 
 def ffmpeg_available() -> str | None:
-    return shutil.which("ffmpeg")
+    return find_ffmpeg()
 
 
 def _utc_now() -> str:
@@ -131,25 +146,16 @@ def deduplicate_frames(
 
 
 def export_gif(frames: list[tuple[Image.Image, int]], out_path: Path) -> dict[str, Any]:
+    """PIL GIF writer used when FFmpeg is unavailable (the FFmpeg path uses palettegen instead)."""
     if not frames:
         return {"ok": False, "error": "no_frames"}
     out_path.parent.mkdir(parents=True, exist_ok=True)
     paletted: list[Image.Image] = []
     durations: list[int] = []
     for img, dur_ms in frames:
-        p = img.convert("RGB").quantize(colors=256, method=Image.Quantize.MEDIANCUT)
-        paletted.append(p)
+        paletted.append(img.convert("RGB").quantize(colors=256, method=Image.Quantize.MEDIANCUT))
         durations.append(max(40, int(dur_ms)))
-
-    paletted[0].save(
-        out_path,
-        format="GIF",
-        save_all=True,
-        append_images=paletted[1:],
-        duration=durations,
-        loop=0,
-        optimize=True,
-    )
+    paletted[0].save(out_path, format="GIF", save_all=True, append_images=paletted[1:], duration=durations, loop=0, optimize=True)
     size_bytes = out_path.stat().st_size
     return {
         "ok": True,
@@ -163,85 +169,11 @@ def export_gif(frames: list[tuple[Image.Image, int]], out_path: Path) -> dict[st
 
 
 def export_mp4(frames: list[tuple[Image.Image, int]], out_path: Path) -> dict[str, Any]:
+    """Encode in-memory frames to MP4 (compatibility helper; the recorder streams instead)."""
     if not frames:
         return {"ok": False, "error": "no_frames"}
-    ff = ffmpeg_available()
-    if not ff:
-        return {"ok": False, "skipped": True, "reason": "ffmpeg_not_found"}
-
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    base_w, base_h = frames[0][0].width, frames[0][0].height
-    even_w = base_w if base_w % 2 == 0 else base_w + 1
-    even_h = base_h if base_h % 2 == 0 else base_h + 1
-
-    with tempfile.TemporaryDirectory(prefix="omni-mp4-") as tmp_dir:
-        tmp_path = Path(tmp_dir)
-        concat_lines: list[str] = []
-        last_frame_file: Path | None = None
-        for idx, (img, dur_ms) in enumerate(frames):
-            rgb = img.convert("RGB")
-            if rgb.size != (even_w, even_h):
-                padded = Image.new("RGB", (even_w, even_h), (13, 17, 23))
-                padded.paste(rgb.crop((0, 0, min(rgb.width, even_w), min(rgb.height, even_h))), (0, 0))
-                rgb = padded
-            frame_file = tmp_path / f"frame_{idx:05d}.png"
-            rgb.save(frame_file, format="PNG")
-            sec = max(0.04, dur_ms / 1000.0)
-            posix_path = frame_file.as_posix().replace("'", "'\\''")
-            concat_lines.append(f"file '{posix_path}'")
-            concat_lines.append(f"duration {sec:.3f}")
-            last_frame_file = frame_file
-
-        if last_frame_file is not None:
-            posix_last = last_frame_file.as_posix().replace("'", "'\\''")
-            concat_lines.append(f"file '{posix_last}'")
-
-        concat_file = tmp_path / "concat.txt"
-        concat_file.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
-
-        cmd = [
-            ff,
-            "-y",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-i",
-            str(concat_file),
-            "-vsync",
-            "vfr",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-crf",
-            "22",
-            "-movflags",
-            "+faststart",
-            str(out_path),
-        ]
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        if proc.returncode != 0 or not out_path.is_file():
-            return {"ok": False, "error": (proc.stderr or proc.stdout or "ffmpeg_failed").strip()[:300]}
-
-    size_bytes = out_path.stat().st_size
-    return {
-        "ok": True,
-        "path": str(out_path),
-        "frames": len(frames),
-        "width": even_w,
-        "height": even_h,
-        "size_bytes": size_bytes,
-        "size_mb": round(size_bytes / (1024 * 1024), 2),
-    }
+    return legacy_frames_to_mp4(frames, out_path)
 
 
 def write_readme_snippet(
@@ -250,26 +182,25 @@ def write_readme_snippet(
     mp4_info: dict[str, Any] | None,
     keyframes: list[dict[str, Any]],
 ) -> Path:
+    def meta(info: dict[str, Any]) -> str:
+        probe = info.get("probe") or info
+        return f"<!-- {probe.get('width')}x{probe.get('height')}, {probe.get('size_mb')} MB -->"
+
     lines = ["# Demo Assets Snippet", ""]
-    if gif_info and gif_info.get("ok"):
-        gif_name = Path(gif_info["path"]).name
-        lines.append("## Animated Demo (GIF)")
-        lines.append(f"![Demo]({gif_name})")
-        lines.append(
-            f"<!-- {gif_info.get('width')}x{gif_info.get('height')}, {gif_info.get('frames')} frames, {gif_info.get('size_mb')} MB -->"
-        )
-        lines.append("")
-    if mp4_info and mp4_info.get("ok"):
-        mp4_name = Path(mp4_info["path"]).name
-        lines.append("## HD Video (MP4)")
-        lines.append(f"Drag `{mp4_name}` ({mp4_info.get('size_mb')} MB) directly into GitHub README / PR / Release editor.")
-        lines.append("")
+    if gif_info and gif_info.get("path") and Path(gif_info["path"]).is_file():
+        lines += ["## Animated Demo (GIF)", f"![Demo]({Path(gif_info['path']).name})", meta(gif_info), ""]
+    if mp4_info and mp4_info.get("path") and Path(mp4_info["path"]).is_file():
+        probe = mp4_info.get("probe") or mp4_info
+        lines += [
+            "## HD Video (MP4)",
+            f"Drag `{Path(mp4_info['path']).name}` ({probe.get('size_mb')} MB) into the GitHub README / PR / Release editor.",
+            "",
+        ]
     if keyframes:
         lines.append("## Keyframe Screenshots")
         for kf in keyframes:
             fname = Path(kf["path"]).name
-            label = kf.get("label") or fname
-            lines.append(f"![{label}]({fname})")
+            lines.append(f"![{kf.get('label') or fname}]({fname})")
         lines.append("")
     snippet_path = session_dir / "README_SNIPPET.md"
     snippet_path.write_text("\n".join(lines), encoding="utf-8")
@@ -349,8 +280,7 @@ def capture_keyframe_image(
 
     slug = sanitize_slug(label, fallback="keyframe")
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    existing = list(target_dir.glob("kf_*.png"))
-    idx = len(existing) + 1
+    idx = len(list(target_dir.glob("kf_*.png"))) + 1
     out_path = target_dir / f"kf_{idx:02d}_{slug}_{ts}.png"
     img.save(out_path, format="PNG", optimize=True)
     size_bytes = out_path.stat().st_size
@@ -367,10 +297,8 @@ def capture_keyframe_image(
         "origin": origin.to_dict() if isinstance(origin, Rect) else None,
         "created_at": _utc_now(),
     }
-    kf_log = target_dir / "keyframes.jsonl"
-    with kf_log.open("a", encoding="utf-8") as fh:
+    with (target_dir / "keyframes.jsonl").open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, ensure_ascii=False) + "\n")
-
     return {"ok": True, "keyframe": record}
 
 
@@ -378,12 +306,7 @@ def get_recording_status(base_dir: Path | None = None) -> dict[str, Any]:
     root = base_dir or default_recordings_dir()
     ptr = _read_json(_active_pointer_path(root))
     if not ptr:
-        return {
-            "ok": True,
-            "recording": False,
-            "ffmpeg_available": bool(ffmpeg_available()),
-            "recordings_dir": str(root),
-        }
+        return {"ok": True, "recording": False, "ffmpeg_available": bool(ffmpeg_available()), "recordings_dir": str(root)}
 
     session_dir = Path(ptr.get("session_dir", ""))
     state = _read_json(session_dir / "state.json") or {}
@@ -391,7 +314,6 @@ def get_recording_status(base_dir: Path | None = None) -> dict[str, Any]:
     status = state.get("status", "unknown")
     alive = _is_pid_alive(pid)
     is_recording = status in {"recording", "encoding"} and alive
-
     return {
         "ok": True,
         "recording": is_recording,
@@ -402,6 +324,9 @@ def get_recording_status(base_dir: Path | None = None) -> dict[str, Any]:
         "window": state.get("window") or ptr.get("window"),
         "fps": state.get("fps") or ptr.get("fps"),
         "format": state.get("format") or ptr.get("format"),
+        "capture": state.get("capture"),
+        "capture_fallback": state.get("capture_fallback"),
+        "encoder": state.get("encoder"),
         "frames_captured": state.get("frames_captured", 0),
         "unique_frames": state.get("unique_frames", 0),
         "elapsed_sec": state.get("elapsed_sec", 0.0),
@@ -417,13 +342,17 @@ def start_recording_worker(
     *,
     window: str | int | None = None,
     handle: int | None = None,
-    fps: int = 6,
+    fps: int = 15,
     max_width: int = 1280,
     fmt: str = "both",
     name: str | None = None,
     output_dir: str | None = None,
     max_duration_sec: int = 180,
     base_dir: Path | None = None,
+    capture: str = "auto",
+    overlay: bool = True,
+    zoom: bool = False,
+    presets: str | list[str] | None = None,
 ) -> dict[str, Any]:
     root = base_dir or default_recordings_dir()
     root.mkdir(parents=True, exist_ok=True)
@@ -439,10 +368,17 @@ def start_recording_worker(
     clean_fmt = (fmt or "both").strip().lower()
     if clean_fmt not in VALID_FORMATS:
         return {"ok": False, "error": f"invalid_format: '{fmt}' must be gif, mp4, or both"}
+    clean_capture = (capture or "auto").strip().lower()
+    if clean_capture not in VALID_CAPTURE:
+        return {"ok": False, "error": f"invalid_capture: '{capture}' must be one of {sorted(VALID_CAPTURE)}"}
+    try:
+        preset_names = [p.name for p in parse_preset_list(presets)]
+    except KeyError as exc:
+        return {"ok": False, "error": f"invalid_preset: {exc}"}
 
-    clamped_fps = max(1, min(15, int(fps)))
-    clamped_width = max(320, min(2560, int(max_width)))
-    clamped_dur = max(5, min(600, int(max_duration_sec)))
+    clamped_fps = max(1, min(MAX_FPS, int(fps)))
+    clamped_width = max(320, min(3840, int(max_width)))
+    clamped_dur = max(5, min(1800, int(max_duration_sec)))
 
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     slug = sanitize_slug(name or (str(window) if window else "demo"), fallback="demo")
@@ -462,6 +398,10 @@ def start_recording_worker(
         "fps": clamped_fps,
         "max_width": clamped_width,
         "format": clean_fmt,
+        "capture_requested": clean_capture,
+        "overlay": bool(overlay),
+        "zoom": bool(zoom),
+        "presets": preset_names,
         "max_duration_sec": clamped_dur,
         "frames_captured": 0,
         "unique_frames": 0,
@@ -473,20 +413,20 @@ def start_recording_worker(
     _write_json(session_dir / "state.json", initial_state)
 
     cmd = [
-        sys.executable,
-        "-m",
-        "omni_desktop_mcp.recorder",
-        "--session-dir",
-        str(session_dir),
-        "--fps",
-        str(clamped_fps),
-        "--max-width",
-        str(clamped_width),
-        "--format",
-        clean_fmt,
-        "--max-duration",
-        str(clamped_dur),
+        sys.executable, "-m", "omni_desktop_mcp.recorder",
+        "--session-dir", str(session_dir),
+        "--fps", str(clamped_fps),
+        "--max-width", str(clamped_width),
+        "--format", clean_fmt,
+        "--max-duration", str(clamped_dur),
+        "--capture", clean_capture,
     ]
+    if not overlay:
+        cmd.append("--no-overlay")
+    if zoom:
+        cmd.append("--zoom")
+    if preset_names:
+        cmd.extend(["--presets", ",".join(preset_names)])
     if handle is not None:
         cmd.extend(["--handle", str(int(handle))])
     elif window is not None and str(window).strip():
@@ -499,7 +439,6 @@ def start_recording_worker(
             | getattr(subprocess, "DETACHED_PROCESS", 0)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         )
-
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
@@ -537,20 +476,22 @@ def start_recording_worker(
         "fps": clamped_fps,
         "max_width": clamped_width,
         "format": clean_fmt,
+        "capture_requested": clean_capture,
+        "overlay": bool(overlay),
+        "presets": preset_names,
         "ffmpeg_available": bool(ffmpeg_available()),
     }
 
 
-def stop_recording_worker(wait_timeout_sec: float = 45.0, base_dir: Path | None = None) -> dict[str, Any]:
+def stop_recording_worker(wait_timeout_sec: float = 300.0, base_dir: Path | None = None) -> dict[str, Any]:
     root = base_dir or default_recordings_dir()
     ptr = _read_json(_active_pointer_path(root))
     if not ptr:
         return {"ok": False, "error": "no_active_recording"}
 
     session_dir = Path(ptr.get("session_dir", ""))
-    stop_flag = session_dir / "stop.flag"
     if session_dir.is_dir():
-        stop_flag.write_text(_utc_now() + "\n", encoding="utf-8")
+        (session_dir / "stop.flag").write_text(_utc_now() + "\n", encoding="utf-8")
 
     deadline = time.monotonic() + max(2.0, wait_timeout_sec)
     while time.monotonic() < deadline:
@@ -561,9 +502,14 @@ def stop_recording_worker(wait_timeout_sec: float = 45.0, base_dir: Path | None 
                 "session_id": ptr.get("session_id"),
                 "session_dir": str(session_dir),
                 "status": state.get("status"),
+                "capture": state.get("capture"),
+                "capture_fallback": state.get("capture_fallback"),
+                "encoder": state.get("encoder"),
                 "frames_captured": state.get("frames_captured", 0),
+                "grabs": state.get("grabs"),
                 "unique_frames": state.get("unique_frames", 0),
                 "elapsed_sec": state.get("elapsed_sec", 0.0),
+                "timing_ms": state.get("timing_ms"),
                 "keyframes": _read_keyframes_jsonl(session_dir),
                 "outputs": state.get("outputs", {}),
                 "error": state.get("error"),
@@ -582,6 +528,58 @@ def stop_recording_worker(wait_timeout_sec: float = 45.0, base_dir: Path | None 
         "outputs": final_state.get("outputs", {}),
         "error": final_state.get("error") or "recording_stop_timeout",
     }
+
+
+def add_caption(text: str, base_dir: Path | None = None) -> dict[str, Any]:
+    """Add a step caption at the current moment of the active recording (shown as a subtitle)."""
+    clean = (text or "").strip()
+    if not clean:
+        return {"ok": False, "error": "empty_caption"}
+    ev = emit_action_event("caption", text=clean, base_dir=base_dir)
+    status = get_recording_status(base_dir=base_dir)
+    if not status.get("recording"):
+        return {"ok": False, "error": "no_active_recording"}
+    return {"ok": True, "caption": clean, "t": ev.get("t") if ev else None, "session_dir": status.get("session_dir")}
+
+
+def _latest_session(base_dir: Path | None = None) -> Path | None:
+    root = base_dir or default_recordings_dir()
+    if not root.is_dir():
+        return None
+    for child in sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        if child.is_dir() and ((child / "demo.mp4").is_file() or (child / "master.mp4").is_file()):
+            return child
+    return None
+
+
+def export_session(
+    presets: str | list[str],
+    *,
+    session_dir: str | Path | None = None,
+    input_path: str | Path | None = None,
+    output_dir: str | Path | None = None,
+    dry_run: bool = False,
+    base_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Re-export a finished recording (or any video file) for one or more platform presets."""
+    try:
+        chosen = parse_preset_list(presets)
+    except KeyError as exc:
+        return {"ok": False, "error": f"invalid_preset: {exc}"}
+    if not chosen:
+        return {"ok": False, "error": "no_preset: pass e.g. 'github-gif,bilibili'"}
+    if input_path:
+        src = Path(str(input_path)).expanduser()
+    else:
+        sdir = Path(str(session_dir)).expanduser() if session_dir else _latest_session(base_dir)
+        if sdir is None:
+            return {"ok": False, "error": "no_recording_found"}
+        src = sdir / "demo.mp4" if (sdir / "demo.mp4").is_file() else sdir / "master.mp4"
+    if not src.is_file():
+        return {"ok": False, "error": f"input_not_found: {src}"}
+    out_dir = Path(str(output_dir)).expanduser() if output_dir else src.parent
+    results = [export_preset(src, p, out_dir, dry_run=dry_run) for p in chosen]
+    return {"ok": all(r.get("ok") for r in results), "input": str(src), "exports": results}
 
 
 def list_recordings(base_dir: Path | None = None, limit: int = 20) -> dict[str, Any]:
@@ -612,13 +610,215 @@ def list_recordings(base_dir: Path | None = None, limit: int = 20) -> dict[str, 
         )
         if len(sessions) >= max(1, min(50, limit)):
             break
+    return {"ok": True, "recordings_dir": str(root), "count": len(sessions), "sessions": sessions, "ffmpeg_available": bool(ffmpeg_available())}
 
+
+# ---------------------------------------------------------------------------------------------
+# Worker
+# ---------------------------------------------------------------------------------------------
+
+
+def _resolve_target(be: DesktopBackend, window: str | None, handle: int | None) -> tuple[WindowInfo | None, str | None]:
+    target: str | int | None = handle if handle is not None else window
+    if target is not None:
+        win = be.resolve_window(target, lambda _r: None)
+        if win is None:
+            return None, f"window_not_found: could not match '{target}'"
+        return win, None
+    return be.get_foreground_window(), None
+
+
+def _conform(raw: bytes, pix: str, w: int, h: int, tw: int, th: int) -> bytes:
+    """Resize a frame to the stream's fixed size when the window was resized mid-recording."""
+    img = to_image(raw, pix, w, h).resize((tw, th), Image.Resampling.BILINEAR)
+    if pix == "bgra":
+        return img.convert("RGBA").tobytes("raw", "BGRA")
+    return img.tobytes()
+
+
+def _stream_capture(
+    *,
+    be: DesktopBackend,
+    win: WindowInfo | None,
+    session_dir: Path,
+    state: dict[str, Any],
+    fps: int,
+    max_duration_sec: int,
+    capture: str,
+) -> dict[str, Any]:
+    """Capture at a constant frame rate into master.mp4. Missed ticks repeat the last frame, keeping
+    frame i exactly at t0 + i/fps so logged actions line up with the video."""
+    state_path = session_dir / "state.json"
+    stop_flag = session_dir / "stop.flag"
+    source, fallback = open_source(be, win, capture)
+    state["capture"] = source.name
+    state["capture_fallback"] = fallback
+    first = None
+    for _ in range(20):
+        first = source.grab()
+        if first is not None:
+            break
+        time.sleep(0.05)
+    if first is None:
+        source.stop()
+        raise RuntimeError("capture_failed: no frame from source")
+    raw, pix, w, h, origin = first
+    encoder = RawStreamEncoder(session_dir / "master.mp4", w, h, fps, pix_fmt=pix, quality="master")
+    state["encoder"] = encoder.encoder
+    t0_wall = time.time()
+    t0 = time.monotonic()
+    _write_json(session_dir / "timeline.json", {"t0": t0_wall, "fps": fps, "frame_w": w, "frame_h": h, "pix_fmt": pix})
+    frames_log = (session_dir / "frames.jsonl").open("w", encoding="utf-8")
+    frames_log.write(json.dumps({"i": 0, "ox": origin[0], "oy": origin[1], "w": origin[2], "h": origin[3]}) + "\n")
+    last_origin = origin
+    last_raw = raw
+    written = 0
+    grabs = 1
+    unique = 1
+    last_flush = t0
+    try:
+        while True:
+            if stop_flag.exists():
+                break
+            now = time.monotonic()
+            if now - t0 >= max_duration_sec:
+                break
+            due = int((now - t0) * fps) + 1
+            if written < due:
+                if written > 0:
+                    g = source.grab()
+                    grabs += 1
+                    if g is not None:
+                        r2, p2, w2, h2, o2 = g
+                        if (w2, h2) != (w, h):
+                            r2 = _conform(r2, p2, w2, h2, w, h)
+                        if r2 != last_raw:
+                            unique += 1
+                        last_raw = r2
+                        if o2 != last_origin:
+                            frames_log.write(json.dumps({"i": written, "ox": o2[0], "oy": o2[1], "w": o2[2], "h": o2[3]}) + "\n")
+                            last_origin = o2
+                while written < due:
+                    encoder.write(last_raw)
+                    written += 1
+            if now - last_flush >= 0.5:
+                state.update(frames_captured=written, unique_frames=unique, elapsed_sec=round(now - t0, 1))
+                _write_json(state_path, state)
+                last_flush = now
+            sleep_for = t0 + written / fps - time.monotonic()
+            if sleep_for > 0.002:
+                time.sleep(sleep_for)
+    finally:
+        source.stop()
+        frames_log.close()
+        enc_res = encoder.close()
+    state.update(frames_captured=written, unique_frames=unique, grabs=grabs, elapsed_sec=round(time.monotonic() - t0, 1))
+    if not enc_res.get("ok"):
+        raise RuntimeError(f"master_encode_failed: {enc_res.get('stderr_tail')}")
+    return {"t0": t0_wall, "frame_w": w, "frame_h": h, "master": enc_res}
+
+
+def _finish_with_ffmpeg(
+    *,
+    session_dir: Path,
+    state: dict[str, Any],
+    cap: dict[str, Any],
+    fps: int,
+    max_width: int,
+    fmt: str,
+    overlay: bool,
+    zoom: bool,
+    presets: list[str],
+) -> dict[str, Any]:
+    timing: dict[str, float] = {}
+    outputs: dict[str, Any] = {"master": str(session_dir / "master.mp4")}
+    events = load_events(session_dir)
+    timeline = Timeline.load(session_dir)
+    out_w, out_h = fit_size(cap["frame_w"], cap["frame_h"], max_width, 4096)
+
+    renderer = None
+    if overlay and timeline is not None and events:
+        renderer = OverlayRenderer(events, timeline, out_w, out_h, OverlayStyle(zoom=zoom))
+    t = time.perf_counter()
+    demo = session_dir / "demo.mp4"
+    comp = compose(session_dir / "master.mp4", demo, renderer, fps=fps, out_size=(out_w, out_h), t0=cap["t0"])
+    timing["compose"] = round((time.perf_counter() - t) * 1000)
+    if not comp.get("ok"):
+        raise RuntimeError(f"compose_failed: {comp.get('stderr_tail') or comp.get('error')}")
+    mp4_info = {"ok": True, "path": str(demo), "encoder": comp.get("encoder"), "overlay": comp.get("overlay"),
+                "events": len(events), "probe": ffprobe_info(demo)}
+    outputs["mp4"] = mp4_info
+
+    gif_info = None
+    if fmt in {"gif", "both"}:
+        t = time.perf_counter()
+        gif_info = export_preset(demo, get_preset("github-gif"), session_dir, sheet=False)
+        timing["gif"] = round((time.perf_counter() - t) * 1000)
+        outputs["gif"] = gif_info
+    exports = []
+    for name in presets:
+        t = time.perf_counter()
+        exports.append(export_preset(demo, get_preset(name), session_dir))
+        timing[f"preset:{name}"] = round((time.perf_counter() - t) * 1000)
+    if exports:
+        outputs["exports"] = exports
+
+    sheet = contact_sheet(demo, session_dir / "contact_sheet.png")
+    if sheet.get("ok"):
+        outputs["contact_sheet"] = sheet["path"]
+    srt = write_srt(events, cap["t0"], session_dir / "captions.srt", (mp4_info["probe"] or {}).get("duration_sec"))
+    if srt:
+        outputs["captions_srt"] = str(srt)
+
+    keyframes = _read_keyframes_jsonl(session_dir)
+    outputs["readme_snippet"] = str(write_readme_snippet(session_dir, gif_info, mp4_info, keyframes))
+    outputs["keyframes_count"] = len(keyframes)
+    state["timing_ms"] = timing
+    return outputs
+
+
+def _legacy_capture(
+    *, be: DesktopBackend, win: WindowInfo | None, session_dir: Path, state: dict[str, Any],
+    fps: int, max_width: int, max_duration_sec: int,
+) -> dict[str, Any]:
+    """No-FFmpeg path: keep only changed frames in memory (bounded) and write a PIL GIF."""
+    state_path, stop_flag = session_dir / "state.json", session_dir / "stop.flag"
+    interval = 1.0 / max(1, fps)
+    t0 = time.monotonic()
+    frames: list[tuple[Image.Image, int]] = []
+    last_hash: str | None = None
+    captured = 0
+    last_flush = t0
+    state["capture"] = "printwindow"
+    state["encoder"] = "pil_gif"
+    while not stop_flag.exists() and time.monotonic() - t0 < max_duration_sec:
+        tick = time.monotonic()
+        img, _origin = be.capture_image(window=win, region=None, background_capture=True)
+        small = resize_for_demo(img, max_width=max_width)
+        h = compute_frame_hash(small)
+        dur = int(round(interval * 1000))
+        if frames and h == last_hash:
+            prev, prev_dur = frames[-1]
+            frames[-1] = (prev, min(2500, prev_dur + dur))
+        else:
+            frames.append((small, dur))
+            last_hash = h
+        captured += 1
+        if time.monotonic() - last_flush >= 0.5:
+            state.update(frames_captured=captured, unique_frames=len(frames), elapsed_sec=round(time.monotonic() - t0, 1))
+            _write_json(state_path, state)
+            last_flush = time.monotonic()
+        rest = interval - (time.monotonic() - tick)
+        if rest > 0.005:
+            time.sleep(rest)
+    state.update(frames_captured=captured, unique_frames=len(frames), elapsed_sec=round(time.monotonic() - t0, 1))
+    gif_info = export_gif(frames, session_dir / "demo.gif") if frames else {"ok": False, "error": "no_frames"}
+    keyframes = _read_keyframes_jsonl(session_dir)
     return {
-        "ok": True,
-        "recordings_dir": str(root),
-        "count": len(sessions),
-        "sessions": sessions,
-        "ffmpeg_available": bool(ffmpeg_available()),
+        "gif": gif_info,
+        "mp4": {"ok": False, "skipped": True, "reason": "ffmpeg_not_found"},
+        "readme_snippet": str(write_readme_snippet(session_dir, gif_info, None, keyframes)),
+        "keyframes_count": len(keyframes),
     }
 
 
@@ -627,96 +827,44 @@ def run_worker_loop(
     session_dir: Path,
     window: str | None = None,
     handle: int | None = None,
-    fps: int = 6,
+    fps: int = 15,
     max_width: int = 1280,
     fmt: str = "both",
     max_duration_sec: int = 180,
     backend: DesktopBackend | None = None,
+    capture: str = "auto",
+    overlay: bool = True,
+    zoom: bool = False,
+    presets: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Capture loop executed inside the detached worker process until stop.flag or max_duration_sec."""
+    """Capture until stop.flag or max_duration_sec, then encode and export (runs in the detached worker)."""
     be = backend or create_backend()
     state_path = session_dir / "state.json"
-    stop_flag = session_dir / "stop.flag"
     state = _read_json(state_path) or {"session_id": session_dir.name, "session_dir": str(session_dir)}
     state["pid"] = os.getpid()
     state["status"] = "recording"
 
-    target: str | int | None = handle if handle is not None else window
-    win: WindowInfo | None = None
-    if target is not None:
-        win = be.resolve_window(target, lambda _r: None)
-        if win is None:
-            state["status"] = "error"
-            state["error"] = f"window_not_found: could not match '{target}'"
-            _write_json(state_path, state)
-            return state
+    win, err = _resolve_target(be, window, handle)
+    if err:
+        state.update(status="error", error=err)
+        _write_json(state_path, state)
+        return state
+    if win is not None:
         state["window"] = win.process_name or win.title
         state["handle"] = win.handle
-    else:
-        win = be.get_foreground_window()
-        if win is not None:
-            state["window"] = win.process_name or win.title
-            state["handle"] = win.handle
-
     _write_json(state_path, state)
 
-    interval = 1.0 / max(1, fps)
-    t_start = time.monotonic()
-    last_state_flush = t_start
-    raw_frames: list[tuple[Image.Image, int]] = []
-    frames_captured = 0
-
     try:
-        while True:
-            if stop_flag.exists():
-                break
-            elapsed = time.monotonic() - t_start
-            if elapsed >= max_duration_sec:
-                break
-
-            tick_start = time.monotonic()
-            img, _origin = be.capture_image(window=win, region=None, background_capture=True)
-            resized = resize_for_demo(img, max_width=max_width)
-            frame_dur_ms = int(round(interval * 1000))
-            raw_frames.append((resized, frame_dur_ms))
-            frames_captured += 1
-
-            now = time.monotonic()
-            if now - last_state_flush >= 0.5:
-                state["frames_captured"] = frames_captured
-                state["elapsed_sec"] = round(now - t_start, 1)
-                _write_json(state_path, state)
-                last_state_flush = now
-
-            sleep_sec = interval - (time.monotonic() - tick_start)
-            if sleep_sec > 0.005:
-                time.sleep(sleep_sec)
-
-        state["status"] = "encoding"
-        state["frames_captured"] = frames_captured
-        state["elapsed_sec"] = round(time.monotonic() - t_start, 1)
-        _write_json(state_path, state)
-
-        deduped = deduplicate_frames(raw_frames)
-        state["unique_frames"] = len(deduped)
-
-        outputs: dict[str, Any] = {}
-        gif_info: dict[str, Any] | None = None
-        mp4_info: dict[str, Any] | None = None
-
-        if deduped:
-            if fmt in {"gif", "both"}:
-                gif_info = export_gif(deduped, session_dir / "demo.gif")
-                outputs["gif"] = gif_info
-            if fmt in {"mp4", "both"}:
-                mp4_info = export_mp4(deduped, session_dir / "demo.mp4")
-                outputs["mp4"] = mp4_info
-
-        keyframes = _read_keyframes_jsonl(session_dir)
-        snippet = write_readme_snippet(session_dir, gif_info, mp4_info, keyframes)
-        outputs["readme_snippet"] = str(snippet)
-        outputs["keyframes_count"] = len(keyframes)
-
+        if ffmpeg_available():
+            cap = _stream_capture(be=be, win=win, session_dir=session_dir, state=state, fps=fps,
+                                  max_duration_sec=max_duration_sec, capture=capture)
+            state["status"] = "encoding"
+            _write_json(state_path, state)
+            outputs = _finish_with_ffmpeg(session_dir=session_dir, state=state, cap=cap, fps=fps, max_width=max_width,
+                                          fmt=fmt, overlay=overlay, zoom=zoom, presets=presets or [])
+        else:
+            outputs = _legacy_capture(be=be, win=win, session_dir=session_dir, state=state, fps=fps,
+                                      max_width=max_width, max_duration_sec=max_duration_sec)
         state["outputs"] = outputs
         state["status"] = "completed"
         state["finished_at"] = _utc_now()
@@ -724,7 +872,7 @@ def run_worker_loop(
         return state
     except Exception as exc:
         state["status"] = "error"
-        state["error"] = str(exc)
+        state["error"] = str(exc)[:500]
         _write_json(state_path, state)
         return state
 
@@ -734,10 +882,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--session-dir", required=True)
     parser.add_argument("--window", default=None)
     parser.add_argument("--handle", type=int, default=None)
-    parser.add_argument("--fps", type=int, default=6)
+    parser.add_argument("--fps", type=int, default=15)
     parser.add_argument("--max-width", type=int, default=1280)
-    parser.add_argument("--format", dest="fmt", choices=["gif", "mp4", "both"], default="both")
+    parser.add_argument("--format", dest="fmt", choices=sorted(VALID_FORMATS), default="both")
     parser.add_argument("--max-duration", type=int, default=180)
+    parser.add_argument("--capture", choices=sorted(VALID_CAPTURE), default="auto")
+    parser.add_argument("--no-overlay", action="store_true")
+    parser.add_argument("--zoom", action="store_true")
+    parser.add_argument("--presets", default="")
     args = parser.parse_args(argv)
 
     run_worker_loop(
@@ -748,6 +900,10 @@ def main(argv: list[str] | None = None) -> int:
         max_width=args.max_width,
         fmt=args.fmt,
         max_duration_sec=args.max_duration,
+        capture=args.capture,
+        overlay=not args.no_overlay,
+        zoom=args.zoom,
+        presets=[p for p in args.presets.split(",") if p.strip()],
     )
     return 0
 

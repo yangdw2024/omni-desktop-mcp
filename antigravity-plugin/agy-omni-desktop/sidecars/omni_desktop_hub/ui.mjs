@@ -216,6 +216,7 @@ export function createSidecarHtml() {
       <span class="pill err" id="recTopPill" style="display:none;"><span class="rec-dot"></span><span id="recTopText">REC</span></span>
     </div>
     <div class="top-actions">
+      <button class="sm" id="btnGhostCursor" title="切换桌面半透明 AI 幽灵光标（不抢鼠标焦点）">幽灵光标: 关</button>
       <button class="sm" id="btnLang">EN / 中文</button>
       <button class="sm" id="btnRefreshAll" data-i18n="refresh">刷新</button>
     </div>
@@ -281,7 +282,7 @@ export function createSidecarHtml() {
       <div class="card">
         <div class="between">
           <strong data-i18n="studioTitle">Demo Studio · 纯窗口后台录屏与关键图</strong>
-          <span class="pill" id="ffmpegPill">ffmpeg: ...</span>
+          <span class="pill" id="ffmpegPill" style="cursor:pointer;" title="点击检测 FFmpeg / 硬件编码器 / WGC">ffmpeg: ...</span>
         </div>
         <div class="muted" id="studioTargetInfo">当前录制目标：前台活跃窗口（可在「窗口与透视」中点选任意窗口锁定）</div>
         <div class="grid2">
@@ -295,18 +296,42 @@ export function createSidecarHtml() {
           </label>
           <label class="row"><span class="muted">帧率</span>
             <select id="selRecFps" style="flex:1;">
-              <option value="4">4 fps (超小体积)</option>
-              <option value="6" selected>6 fps (推荐)</option>
-              <option value="10">10 fps (流畅)</option>
+              <option value="10">10 fps (小体积)</option>
+              <option value="15" selected>15 fps (推荐)</option>
+              <option value="24">24 fps (流畅)</option>
+              <option value="30">30 fps (高帧率)</option>
             </select>
           </label>
           <label class="row"><span class="muted">最大宽度</span>
             <select id="selRecWidth" style="flex:1;">
               <option value="960">960 px</option>
               <option value="1280" selected>1280 px (GitHub 推荐)</option>
-              <option value="1600">1600 px (高清)</option>
+              <option value="1920">1920 px (1080p 高清)</option>
             </select>
           </label>
+          <label class="row"><span class="muted">抓帧源</span>
+            <select id="selRecCapture" style="flex:1;">
+              <option value="auto" selected>自动 (WGC / PrintWindow)</option>
+              <option value="window">窗口 WGC (可遮挡)</option>
+              <option value="screen">屏幕裁剪 WGC (含弹出菜单)</option>
+              <option value="printwindow">PrintWindow (纯后台)</option>
+            </select>
+          </label>
+          <label class="row"><span class="muted">额外预设</span>
+            <select id="selRecPreset" style="flex:1;">
+              <option value="" selected>无 (仅 GIF / MP4)</option>
+              <option value="github-mp4">GitHub MP4 (&lt;10MB)</option>
+              <option value="bilibili">Bilibili 1080p</option>
+              <option value="douyin">抖音 / Shorts 9:16</option>
+              <option value="xiaohongshu">小红书 3:4</option>
+              <option value="x">X / Twitter</option>
+              <option value="youtube">YouTube 1440p</option>
+            </select>
+          </label>
+        </div>
+        <div class="row" style="gap:12px;">
+          <label class="row muted" style="gap:4px;cursor:pointer;"><input type="checkbox" id="chkRecOverlay" checked /><span>合成虚拟光标与点击涟漪</span></label>
+          <label class="row muted" style="gap:4px;cursor:pointer;"><input type="checkbox" id="chkRecZoom" /><span>操作跟随自动放大</span></label>
         </div>
         <div class="row">
           <input type="text" id="inpRecDir" placeholder="输出目录（留空默认 ~/.omni-desktop/recordings）" />
@@ -582,9 +607,43 @@ export function createSidecarHtml() {
         ffPill.textContent = rec.ffmpeg_available ? 'ffmpeg: MP4 Ready' : 'GIF Only (no ffmpeg)';
       }
       syncRecordingBadge(rec);
+      syncGhostButton(Boolean(data.health?.ghost_cursor));
     } catch (err) {
       pill.className = 'pill err';
       pill.textContent = err.message || 'Offline';
+    }
+  }
+
+  function syncGhostButton(on) {
+    const btn = document.getElementById('btnGhostCursor');
+    if (!btn) return;
+    btn.textContent = (lang === 'en' ? 'Ghost Cursor: ' : '幽灵光标: ') + (on ? (lang === 'en' ? 'ON' : '开') : (lang === 'en' ? 'OFF' : '关'));
+    btn.className = on ? 'primary sm' : 'sm';
+  }
+
+  async function toggleGhostCursor() {
+    try {
+      const res = await apiPost('/api/ghost-cursor', { state: 'toggle' });
+      if (res.ok) {
+        syncGhostButton(Boolean(res.ghost_cursor));
+        showBanner('Ghost Cursor: ' + (res.ghost_cursor ? 'ON' : 'OFF'), 'ok');
+      }
+    } catch (err) {
+      showBanner('Ghost Cursor error: ' + err.message, 'err');
+    }
+  }
+
+  async function runMediaDoctor() {
+    try {
+      const res = await apiPost('/api/media/doctor');
+      const ffPill = document.getElementById('ffmpegPill');
+      if (ffPill) {
+        ffPill.className = res.ok ? 'pill ok' : 'pill warn';
+        ffPill.textContent = res.ok ? ('ffmpeg: ' + (res.h264_encoder || 'ok') + (res.windows_graphics_capture ? ' · WGC' : '')) : 'ffmpeg: check';
+      }
+      showBanner((res.version || 'FFmpeg') + ' | encoder=' + (res.h264_encoder || 'none') + (res.fixes?.length ? (' | ' + res.fixes[0]) : ''), res.ok ? 'ok' : 'info');
+    } catch (err) {
+      showBanner('media_doctor error: ' + err.message, 'err');
     }
   }
 
@@ -847,6 +906,10 @@ export function createSidecarHtml() {
         format: document.getElementById('selRecFormat').value,
         fps: Number(document.getElementById('selRecFps').value),
         maxWidth: Number(document.getElementById('selRecWidth').value),
+        capture: document.getElementById('selRecCapture').value,
+        presets: document.getElementById('selRecPreset').value,
+        overlay: document.getElementById('chkRecOverlay').checked,
+        zoom: document.getElementById('chkRecZoom').checked,
         outputDir: document.getElementById('inpRecDir').value.trim(),
       };
       const res = await apiPost('/api/record/start', payload);
@@ -1095,6 +1158,8 @@ export function createSidecarHtml() {
   document.querySelectorAll('.tab').forEach(btn => {
     btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
   });
+  document.getElementById('btnGhostCursor').addEventListener('click', () => void toggleGhostCursor());
+  document.getElementById('ffmpegPill').addEventListener('click', () => void runMediaDoctor());
   document.getElementById('btnLang').addEventListener('click', () => { lang = lang === 'zh' ? 'en' : 'zh'; applyLang(); });
   document.getElementById('btnRefreshAll').addEventListener('click', () => { void loadHealth(); void loadAudit(); void loadMacros(); void refreshRecordings(); });
   document.getElementById('btnScanWindows').addEventListener('click', () => void scanWindows());

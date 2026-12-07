@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Literal
 
@@ -18,7 +19,9 @@ import mcp.types as types
 from mcp.server.mcpserver import MCPServer
 
 from omni_desktop_mcp import __version__
+from omni_desktop_mcp.action_events import emit_action_event
 from omni_desktop_mcp.audit import AuditLogger
+from omni_desktop_mcp.ghost_cursor import get_ghost_cursor_enabled, notify_ghost_cursor, set_ghost_cursor_enabled
 from omni_desktop_mcp.auth import resolve_http_auth_config, wrap_asgi_with_auth
 from omni_desktop_mcp.backends import create_backend
 from omni_desktop_mcp.backends.base import DesktopBackend
@@ -34,8 +37,12 @@ from omni_desktop_mcp.backends.vision import (
 )
 from omni_desktop_mcp.macros import MacroRecorder, MacroStore, render_steps
 from omni_desktop_mcp.models import ActionResult, ElementNode, OcrItem, Rect, Snapshot, WindowInfo
+from omni_desktop_mcp.media.ffmpeg_tools import doctor as media_doctor
+from omni_desktop_mcp.media.presets import PRESETS
 from omni_desktop_mcp.recorder import (
+    add_caption,
     capture_keyframe_image,
+    export_session,
     get_recording_status,
     list_recordings,
     start_recording_worker,
@@ -236,8 +243,24 @@ class OmniDesktopController:
         captured_img: Image.Image | None = None
         captured_origin: Rect = win.rect
 
+        pre_need_capture = mode == "hybrid" or include_image or bool(template_path) or grid
+        cap_future = None
+        cap_pool: ThreadPoolExecutor | None = None
         if mode in {"tree", "hybrid"}:
-            elements, truncated, note = self.backend.inspect_ui_tree(win, max_elements=max_elements)
+            if pre_need_capture:
+                cap_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="omni-cap")
+                cap_future = cap_pool.submit(
+                    self.backend.capture_image, window=win, region=reg, background_capture=background_capture
+                )
+            try:
+                elements, truncated, note = self.backend.inspect_ui_tree(win, max_elements=max_elements)
+            finally:
+                if cap_future is not None:
+                    try:
+                        captured_img, captured_origin = cap_future.result(timeout=10.0)
+                    finally:
+                        assert cap_pool is not None
+                        cap_pool.shutdown(wait=False)
             if note:
                 note_parts.append(note)
             if mode == "tree" and len(elements) == 0 and not template_path:
@@ -255,9 +278,10 @@ class OmniDesktopController:
             or grid
         )
         if need_capture:
-            captured_img, captured_origin = self.backend.capture_image(
-                window=win, region=reg, background_capture=background_capture
-            )
+            if captured_img is None:
+                captured_img, captured_origin = self.backend.capture_image(
+                    window=win, region=reg, background_capture=background_capture
+                )
             cap_note = getattr(self.backend, "last_capture_note", "")
             if cap_note:
                 note_parts.append(f"capture={cap_note}")
@@ -372,6 +396,37 @@ class OmniDesktopController:
 
         lines.append("<<<END_DESKTOP_SNAPSHOT>>>")
         return [types.TextContent(type="text", text="\n".join(lines))]
+
+    def _emit(
+        self,
+        kind: str,
+        t_act: float,
+        res: ActionResult,
+        element: ElementNode | None,
+        point: tuple[int, int] | None,
+        *,
+        text: str | None = None,
+        keys: list[str] | None = None,
+        to: tuple[int, int] | None = None,
+        duration_ms: int | None = None,
+    ) -> None:
+        """Log a successful action for the recorder's synthetic cursor and the live ghost cursor."""
+        pt = point
+        size: tuple[int, int] | None = None
+        if element is not None:
+            r = element.rect
+            size = (r.width, r.height)
+            if pt is None:
+                pt = r.center
+                if kind == "type" and (r.width > 320 or r.height > 120):
+                    # A big text area: point at where text starts rather than its empty middle.
+                    pt = (r.x + min(36, r.width // 4), r.y + min(22, r.height // 2))
+        ev = emit_action_event(kind, t=t_act, point=pt, to=to, text=text, keys=keys, delivery=res.delivery_used,
+                               duration_ms=duration_ms, target_size=size)
+        if ev is not None:
+            notify_ghost_cursor(ev)
+        elif pt is not None:
+            notify_ghost_cursor({"t": t_act, "kind": kind, "x": int(pt[0]), "y": int(pt[1])})
 
     def _resolve_target_for_action(
         self,
@@ -566,6 +621,7 @@ class OmniDesktopController:
             pt = chosen_ocr.rect.center  # type: ignore[union-attr]
 
         sub = sub_action.strip().lower()
+        t_act = time.time()
         if sub in {"click", "double_click", "right_click"}:
             button = "right" if sub == "right_click" else "left"
             clicks = 2 if sub == "double_click" else 1
@@ -592,6 +648,8 @@ class OmniDesktopController:
             )
 
         res.details["matched_via"] = matched_via
+        if res.ok:
+            self._emit(sub, t_act, res, chosen_el, pt, text=text if sub == "type" else None)
         if chosen_tmpl is not None:
             res.details["matched_ref"] = chosen_tmpl["ref"]
             res.details["template_score"] = chosen_tmpl["score"]
@@ -779,13 +837,15 @@ class OmniDesktopController:
         vars: dict[str, Any] | None = None,
         dry_run: bool = False,
         ocr_engine: str = "auto",
-        fps: int = 6,
+        fps: int = 15,
         max_width: int = 1280,
         record_format: str = "both",
         output_dir: str | None = None,
         label: str | None = None,
         caption: bool = False,
         grid: bool = False,
+        preset: str | None = None,
+        media_options: dict[str, Any] | None = None,
         _audit_root: bool = True,
     ) -> ActionResult:
         t0 = time.perf_counter()
@@ -836,6 +896,8 @@ class OmniDesktopController:
             label=label,
             caption=caption,
             grid=grid,
+            preset=preset,
+            media_options=media_options,
         )
         if _audit_root:
             self.audit.record(
@@ -893,15 +955,18 @@ class OmniDesktopController:
         vars: dict[str, Any] | None,
         dry_run: bool,
         ocr_engine: str,
-        fps: int = 6,
+        fps: int = 15,
         max_width: int = 1280,
         record_format: str = "both",
         output_dir: str | None = None,
         label: str | None = None,
         caption: bool = False,
         grid: bool = False,
+        preset: str | None = None,
+        media_options: dict[str, Any] | None = None,
     ) -> ActionResult:
         act_name = action.strip().lower()
+        mopts = dict(media_options or {})
 
         if act_name == "record_start":
             resolved_handle: int | None = None
@@ -925,6 +990,11 @@ class OmniDesktopController:
                 fmt=record_format,
                 name=label or macro_name or resolved_win_str,
                 output_dir=output_dir,
+                max_duration_sec=int(mopts.get("max_duration_sec", 180)),
+                capture=str(mopts.get("capture", "auto")),
+                overlay=bool(mopts.get("overlay", True)),
+                zoom=bool(mopts.get("zoom", False)),
+                presets=preset,
             )
             return ActionResult(
                 ok=bool(res_rec.get("ok")),
@@ -976,6 +1046,56 @@ class OmniDesktopController:
                 ),
                 details=res_stop,
                 error_code=None if res_stop.get("ok") else "record_stop_failed",
+            )
+
+        if act_name == "record_caption":
+            res_cap = add_caption(text or label or "")
+            return ActionResult(
+                ok=bool(res_cap.get("ok")),
+                action="record_caption",
+                delivery_used="background",
+                message=f"Caption added: {res_cap.get('caption')}" if res_cap.get("ok") else str(res_cap.get("error")),
+                details=res_cap,
+                error_code=None if res_cap.get("ok") else str(res_cap.get("error")),
+            )
+
+        if act_name == "ghost_cursor":
+            val = (state or text or "").strip().lower()
+            if val in {"on", "true", "1", "enable"}:
+                res_gc = set_ghost_cursor_enabled(True)
+            elif val in {"off", "false", "0", "disable"}:
+                res_gc = set_ghost_cursor_enabled(False)
+            elif val == "toggle":
+                res_gc = set_ghost_cursor_enabled(not get_ghost_cursor_enabled())
+            else:
+                res_gc = {"ok": True, "ghost_cursor": get_ghost_cursor_enabled()}
+            return ActionResult(
+                ok=True,
+                action="ghost_cursor",
+                delivery_used="background",
+                message=f"Ghost cursor is {'ON' if res_gc['ghost_cursor'] else 'OFF'}.",
+                details=res_gc,
+            )
+
+        if act_name == "media_export":
+            res_exp = export_session(
+                preset or "github-gif",
+                session_dir=mopts.get("session_dir"),
+                input_path=mopts.get("input_path"),
+                output_dir=output_dir,
+                dry_run=dry_run,
+            )
+            summary = ", ".join(
+                f"{e.get('preset')}: {'ok' if e.get('ok') else 'FAIL ' + '; '.join(e.get('issues') or [str(e.get('error'))])}"
+                for e in res_exp.get("exports", [])
+            )
+            return ActionResult(
+                ok=bool(res_exp.get("ok")),
+                action="media_export",
+                delivery_used="background",
+                message=summary or str(res_exp.get("error")),
+                details=res_exp,
+                error_code=None if res_exp.get("ok") else "media_export_failed",
             )
 
         if self.backend.is_emergency_stop_pressed():
@@ -1388,18 +1508,22 @@ class OmniDesktopController:
         if act_name in {"click", "double_click", "right_click"}:
             button = "right" if act_name == "right_click" else "left"
             clicks = 2 if act_name == "double_click" else 1
+            t_act = time.time()
             res = self.backend.click(win, el, pt, button=button, clicks=clicks, delivery=delivery, restore_focus=restore_focus)
             if res.error_code == "stale_element_token" and win:
                 self.store.invalidate_window(win.handle)
             elif res.ok:
+                self._emit(act_name, t_act, res, el, pt)
                 self.recorder.record_step(act_name, raw_params, window=win, element=el, ocr_item=ocr_item)
             return res
 
         if act_name == "move":
             if pt is None:
                 return ActionResult(ok=False, action="move", error_code="invalid_args", message="Provide target ref or {x,y} for move.")
+            t_act = time.time()
             res = self.backend.move_mouse(pt[0], pt[1])
             if res.ok:
+                self._emit("move", t_act, res, el, pt)
                 self.recorder.record_step("move", raw_params, window=win, element=el, ocr_item=ocr_item)
             return res
 
@@ -1408,22 +1532,28 @@ class OmniDesktopController:
                 return ActionResult(ok=False, action="drag", error_code="invalid_args", message="Provide start 'target' and destination 'to': {x, y}.")
             res = self.backend.drag(pt, (int(to["x"]), int(to["y"])), duration_ms=duration_ms)
             if res.ok:
+                # drag events are stamped at release; the overlay back-dates the press by duration_ms
+                self._emit("drag", time.time(), res, None, pt, to=(int(to["x"]), int(to["y"])), duration_ms=duration_ms)
                 self.recorder.record_step("drag", raw_params, window=win)
             return res
 
         if act_name == "scroll":
+            t_act = time.time()
             res = self.backend.scroll(win, el, pt, delta=delta, horizontal=horizontal, delivery=delivery, restore_focus=restore_focus)
             if res.ok:
+                self._emit("scroll", t_act, res, el, pt or (win.rect.center if win else None))
                 self.recorder.record_step("scroll", raw_params, window=win, element=el, ocr_item=ocr_item)
             return res
 
         if act_name == "type":
             if text is None:
                 return ActionResult(ok=False, action="type", error_code="invalid_args", message="Provide 'text' for type action.")
+            t_act = time.time()
             res = self.backend.type_text(win, el, text=text, clear_first=clear_first, delivery=delivery, restore_focus=restore_focus, verify=verify)
             if res.error_code == "stale_element_token" and win:
                 self.store.invalidate_window(win.handle)
             elif res.ok:
+                self._emit("type", t_act, res, el, pt, text=text)
                 self.recorder.record_step("type", raw_params, window=win, element=el, ocr_item=ocr_item)
             return res
 
@@ -1434,8 +1564,10 @@ class OmniDesktopController:
             key_blk = self.guard.check_key(k, allow_dangerous=allow_dangerous)
             if key_blk:
                 return ActionResult(ok=False, action="press_key", error_code="blocked_dangerous_key", message=key_blk)
+            t_act = time.time()
             res = self.backend.press_key(win, key=k, restore_focus=restore_focus)
             if res.ok:
+                self._emit("press_key", t_act, res, None, None, keys=[k])
                 self.recorder.record_step("press_key", {"key": k}, window=win)
             return res
 
@@ -1445,8 +1577,10 @@ class OmniDesktopController:
             blk = self.guard.check_hotkey(keys, allow_dangerous=allow_dangerous)
             if blk:
                 return ActionResult(ok=False, action="hotkey", error_code="blocked_dangerous_hotkey", message=blk)
+            t_act = time.time()
             res = self.backend.hotkey(win, keys=keys, restore_focus=restore_focus)
             if res.ok:
+                self._emit("hotkey", t_act, res, None, None, keys=list(keys))
                 self.recorder.record_step("hotkey", {"keys": keys}, window=win)
             return res
 
@@ -1554,6 +1688,10 @@ class OmniDesktopController:
             )
         if cmd == "audit":
             return json.dumps(self.audit.recent(limit=20), ensure_ascii=False, indent=2)
+        if cmd == "media_doctor":
+            report = media_doctor()
+            report["presets"] = {name: p.description for name, p in PRESETS.items()}
+            return json.dumps(report, ensure_ascii=False, indent=2)
         if cmd == "recordings":
             return json.dumps(
                 {
@@ -1582,6 +1720,7 @@ class OmniDesktopController:
                 "error_count": audit_summary["error_count"],
             },
             "recording": get_recording_status(),
+            "ghost_cursor": get_ghost_cursor_enabled(),
             "safety": self.guard.describe_policy(),
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)
@@ -1652,7 +1791,11 @@ def build_mcp_server(controller: OmniDesktopController | None = None) -> MCPServ
         description=(
             "Execute desktop actions with 3-tier smart hybrid delivery, Macro v2 playbooks, wait_until_stable, "
             "icon template_path matching, SoM grid:<cell> clicks, rich clipboard (set_files/set_image/get_text/set_text), "
-            "and merged observe_after='diff|tree|ocr|hybrid|screenshot'."
+            "and merged observe_after='diff|tree|ocr|hybrid|screenshot'. "
+            "Demo Studio: record_start (fps<=30, WGC capture, synthetic cursor/click/key overlay; "
+            "media_options={capture: auto|window|screen|printwindow, overlay, zoom, max_duration_sec}; "
+            "preset='github-gif,bilibili,...'), record_caption(text), record_keyframe, record_stop, "
+            "media_export(preset, media_options={session_dir|input_path})."
         ),
     )
     def desktop_act(
@@ -1682,12 +1825,15 @@ def build_mcp_server(controller: OmniDesktopController | None = None) -> MCPServ
             "macro_delete",
             "record_start",
             "record_keyframe",
+            "record_caption",
             "record_stop",
+            "media_export",
+            "ghost_cursor",
         ],
         target: str | dict[str, int] | None = None,
         window: str | int | None = None,
         snapshot_id: str | None = None,
-        delivery: Literal["auto", "background", "foreground"] = "auto",
+        delivery: Literal["auto", "background", "postmessage", "foreground"] = "auto",
         restore_focus: bool = True,
         text: str | None = None,
         clear_first: bool = False,
@@ -1725,13 +1871,15 @@ def build_mcp_server(controller: OmniDesktopController | None = None) -> MCPServ
         macro_params: list[str] | None = None,
         vars: dict[str, Any] | None = None,
         dry_run: bool = False,
-        fps: int = 6,
+        fps: int = 15,
         max_width: int = 1280,
         record_format: Literal["gif", "mp4", "both"] = "both",
         output_dir: str | None = None,
         label: str | None = None,
         caption: bool = False,
         grid: bool = False,
+        preset: str | None = None,
+        media_options: dict[str, Any] | None = None,
     ) -> list[types.TextContent | types.ImageContent]:
         return ctrl.act_and_observe(
             observe_after=observe_after,
@@ -1783,14 +1931,16 @@ def build_mcp_server(controller: OmniDesktopController | None = None) -> MCPServ
             label=label,
             caption=caption,
             grid=grid,
+            preset=preset,
+            media_options=media_options,
         )
 
     @server.tool(
         name="desktop_status",
-        description="Inspect Omni-Desktop-MCP health, vision/OCR capabilities, saved macros ('macros'), Demo Studio recordings ('recordings'), JSONL audit log ('audit'), safety policy ('policy'), or reset guards.",
+        description="Inspect Omni-Desktop-MCP health, vision/OCR capabilities, saved macros ('macros'), Demo Studio recordings ('recordings'), FFmpeg/encoder/capture readiness and platform presets ('media_doctor'), JSONL audit log ('audit'), safety policy ('policy'), or reset guards.",
     )
     def desktop_status(
-        command: Literal["health", "policy", "macros", "recordings", "audit", "reset_guard", "clear_snapshots"] = "health",
+        command: Literal["health", "policy", "macros", "recordings", "media_doctor", "audit", "reset_guard", "clear_snapshots"] = "health",
     ) -> str:
         return ctrl.status(command=command)
 

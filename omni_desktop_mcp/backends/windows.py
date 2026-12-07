@@ -219,6 +219,7 @@ INTERACTIVE_SHORT_TYPES = {
 INTERACTIVE_CONTROL_TYPES = {f"{t}Control" for t in INTERACTIVE_SHORT_TYPES}
 
 # UIA Property IDs
+_PID_RUNTIME_ID = 30000
 _PID_BOUNDING_RECT = 30001
 _PID_CONTROL_TYPE = 30003
 _PID_NAME = 30005
@@ -245,6 +246,86 @@ _PAT_EXPAND_COLLAPSE = 10005
 _PAT_SELECTION_ITEM = 10010
 _PAT_TEXT = 10014
 _PAT_TOGGLE = 10015
+
+
+class _LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.UINT), ("dwTime", wt.DWORD)]
+
+
+_user32.GetLastInputInfo.argtypes = (ctypes.POINTER(_LASTINPUTINFO),)
+_user32.GetLastInputInfo.restype = wt.BOOL
+_kernel32.GetTickCount.argtypes = ()
+_kernel32.GetTickCount.restype = wt.DWORD
+
+
+def _user_idle_ms() -> int:
+    """Milliseconds since the last real mouse/keyboard event on this desktop session."""
+    lii = _LASTINPUTINFO(cbSize=ctypes.sizeof(_LASTINPUTINFO), dwTime=0)
+    if not _user32.GetLastInputInfo(ctypes.byref(lii)):
+        return 10_000
+    now = int(_kernel32.GetTickCount())
+    return (now - int(lii.dwTime)) & 0xFFFFFFFF
+
+
+def _polite_idle_threshold_ms() -> int:
+    raw = os.environ.get("OMNI_DESKTOP_POLITE_IDLE_MS", "300").strip()
+    try:
+        return max(0, min(5000, int(raw)))
+    except ValueError:
+        return 300
+
+
+def _wait_for_user_idle(max_wait_sec: float = 1.5) -> bool:
+    """Wait briefly if the user is actively moving the mouse/typing, avoiding input fights."""
+    min_idle = _polite_idle_threshold_ms()
+    if min_idle <= 0:
+        return True
+    deadline = time.monotonic() + max_wait_sec
+    while time.monotonic() < deadline:
+        if _user_idle_ms() >= min_idle:
+            return True
+        time.sleep(0.035)
+    return False
+
+
+def _save_cursor_pos() -> tuple[int, int] | None:
+    try:
+        pt = win32gui.GetCursorPos()
+        return int(pt[0]), int(pt[1])
+    except Exception:
+        return None
+
+
+def _restore_cursor_pos(pos: tuple[int, int] | None) -> None:
+    if pos is None:
+        return
+    try:
+        win32gui.SetCursorPos(pos)
+    except Exception:
+        pass
+
+
+def _make_lparam(x: int, y: int) -> int:
+    return ((int(y) & 0xFFFF) << 16) | (int(x) & 0xFFFF)
+
+
+def _resolve_child_window_at(hwnd: int, screen_x: int, screen_y: int) -> tuple[int, int, int]:
+    """Walk visible child windows to find the deepest HWND under (screen_x, screen_y) and its client coords."""
+    cur = hwnd
+    for _ in range(8):
+        try:
+            cx, cy = win32gui.ScreenToClient(cur, (int(screen_x), int(screen_y)))
+            child = win32gui.ChildWindowFromPointEx(cur, (cx, cy), 0x0001 | 0x0002)  # skip invisible & disabled
+            if not child or child == cur:
+                return cur, cx, cy
+            cur = child
+        except Exception:
+            break
+    try:
+        cx, cy = win32gui.ScreenToClient(cur, (int(screen_x), int(screen_y)))
+    except Exception:
+        cx, cy = 0, 0
+    return cur, cx, cy
 
 
 def _send_inputs(inputs: list[INPUT]) -> int:
@@ -377,6 +458,7 @@ class _STAUiaSession:
             )
             req = uia.CreateCacheRequest()
             for pid in (
+                _PID_RUNTIME_ID,
                 _PID_BOUNDING_RECT,
                 _PID_CONTROL_TYPE,
                 _PID_NAME,
@@ -471,7 +553,9 @@ class _STAUiaSession:
 
                 rid: tuple[int, ...] | None = None
                 try:
-                    raw_rid = el.GetRuntimeId()
+                    raw_rid = el.GetCachedPropertyValue(_PID_RUNTIME_ID)
+                    if not raw_rid:
+                        raw_rid = el.GetRuntimeId()
                     if raw_rid:
                         rid = tuple(int(x) for x in raw_rid)
                 except Exception:
@@ -1136,11 +1220,12 @@ class WindowsDesktopBackend(DesktopBackend):
         try:
             if win32gui.IsIconic(hwnd):
                 win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-                time.sleep(0.08)
+                time.sleep(0.04)
             win32gui.SetForegroundWindow(hwnd)
-            time.sleep(0.05)
-            if win32gui.GetForegroundWindow() == hwnd:
-                return True, "foreground", prev_hwnd
+            for _ in range(5):
+                if win32gui.GetForegroundWindow() == hwnd:
+                    return True, "foreground", prev_hwnd
+                time.sleep(0.01)
         except Exception:
             pass
 
@@ -1163,7 +1248,10 @@ class WindowsDesktopBackend(DesktopBackend):
                     _user32.AttachThreadInput(cur_tid, target_tid, False)
                 if attached_fg:
                     _user32.AttachThreadInput(cur_tid, fg_tid, False)
-            time.sleep(0.06)
+            for _ in range(5):
+                if win32gui.GetForegroundWindow() == hwnd:
+                    return True, "foreground_bypass", prev_hwnd
+                time.sleep(0.01)
             return (win32gui.GetForegroundWindow() == hwnd), "foreground_bypass", prev_hwnd
         except Exception:
             return False, "foreground_bypass", prev_hwnd
@@ -1191,13 +1279,13 @@ class WindowsDesktopBackend(DesktopBackend):
             mi=MOUSEINPUT(dx=ax, dy=ay, mouseData=0, dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, time=0, dwExtraInfo=0),
         )
         _send_inputs([move_in])
-        time.sleep(0.02)
+        time.sleep(0.01)
         for i in range(max(1, clicks)):
             down = INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dx=ax, dy=ay, mouseData=0, dwFlags=down_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, time=0, dwExtraInfo=0))
             up = INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dx=ax, dy=ay, mouseData=0, dwFlags=up_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, time=0, dwExtraInfo=0))
             _send_inputs([down, up])
             if i + 1 < clicks:
-                time.sleep(0.06)
+                time.sleep(0.04)
 
     @staticmethod
     def _send_unicode_text(text: str) -> None:
@@ -1257,6 +1345,66 @@ class WindowsDesktopBackend(DesktopBackend):
                         win32clipboard.CloseClipboard()
                 except Exception:
                     pass
+
+    # --- Tier 2: Win32 PostMessage background delivery (zero mouse move, zero focus steal) ---
+    @staticmethod
+    def _try_l2_postmessage_click(hwnd: int, point: tuple[int, int], button: str = "left", clicks: int = 1) -> tuple[bool, str]:
+        if not win32gui.IsWindow(hwnd):
+            return False, "invalid_hwnd"
+        target_hwnd, cx, cy = _resolve_child_window_at(hwnd, point[0], point[1])
+        lparam = _make_lparam(cx, cy)
+        msg_map = {
+            "left": (win32con.WM_LBUTTONDOWN, win32con.WM_LBUTTONUP, win32con.WM_LBUTTONDBLCLK, win32con.MK_LBUTTON),
+            "right": (win32con.WM_RBUTTONDOWN, win32con.WM_RBUTTONUP, win32con.WM_RBUTTONDBLCLK, win32con.MK_RBUTTON),
+            "middle": (win32con.WM_MBUTTONDOWN, win32con.WM_MBUTTONUP, win32con.WM_MBUTTONDBLCLK, win32con.MK_MBUTTON),
+        }
+        down_msg, up_msg, dbl_msg, mk = msg_map.get(button, msg_map["left"])
+        try:
+            win32gui.PostMessage(target_hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
+            if clicks >= 2:
+                win32gui.PostMessage(target_hwnd, down_msg, mk, lparam)
+                win32gui.PostMessage(target_hwnd, up_msg, 0, lparam)
+                win32gui.PostMessage(target_hwnd, dbl_msg, mk, lparam)
+                win32gui.PostMessage(target_hwnd, up_msg, 0, lparam)
+            else:
+                win32gui.PostMessage(target_hwnd, down_msg, mk, lparam)
+                win32gui.PostMessage(target_hwnd, up_msg, 0, lparam)
+            return True, f"Posted {button} click x{clicks} via Win32 PostMessage to hwnd={target_hwnd} client=({cx},{cy}) (background)"
+        except Exception as exc:
+            return False, f"postmessage_failed: {exc}"
+
+    @staticmethod
+    def _try_l2_postmessage_scroll(hwnd: int, point: tuple[int, int], delta: int, horizontal: bool = False) -> tuple[bool, str]:
+        if not win32gui.IsWindow(hwnd):
+            return False, "invalid_hwnd"
+        target_hwnd, _, _ = _resolve_child_window_at(hwnd, point[0], point[1])
+        # WM_MOUSEWHEEL uses screen coordinates in lParam and (delta * 120) << 16 in wParam
+        wparam = ((int(delta) * 120) & 0xFFFF) << 16
+        lparam = _make_lparam(point[0], point[1])
+        msg = getattr(win32con, "WM_MOUSEHWHEEL", 0x020E) if horizontal else win32con.WM_MOUSEWHEEL
+        try:
+            win32gui.PostMessage(target_hwnd, msg, wparam, lparam)
+            return True, f"Posted scroll (delta={delta}) via Win32 PostMessage to hwnd={target_hwnd} (background)"
+        except Exception as exc:
+            return False, f"postmessage_scroll_failed: {exc}"
+
+    @staticmethod
+    def _try_l2_postmessage_type(hwnd: int, point: tuple[int, int] | None, text: str) -> tuple[bool, str]:
+        if not win32gui.IsWindow(hwnd):
+            return False, "invalid_hwnd"
+        target_hwnd = _resolve_child_window_at(hwnd, point[0], point[1])[0] if point else hwnd
+        try:
+            for ch in text:
+                if ch == "\r":
+                    continue
+                if ch == "\n":
+                    win32gui.PostMessage(target_hwnd, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+                    win32gui.PostMessage(target_hwnd, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
+                else:
+                    win32gui.PostMessage(target_hwnd, win32con.WM_CHAR, ord(ch), 0)
+            return True, f"Posted {len(text)} chars via Win32 WM_CHAR to hwnd={target_hwnd} (background)"
+        except Exception as exc:
+            return False, f"postmessage_type_failed: {exc}"
 
     # --- Public Action Methods ---
     def _try_l1_click(self, hwnd: int, element: ElementNode) -> tuple[bool, str]:
@@ -1360,6 +1508,20 @@ class WindowsDesktopBackend(DesktopBackend):
         if target_pt is None:
             return ActionResult(ok=False, action=action_name, error_code="missing_target", message="Provide target ref or {x, y} coordinates.")
 
+        if delivery == "postmessage" and window is not None:
+            ok_pm, note_pm = self._try_l2_postmessage_click(window.handle, target_pt, button=button, clicks=clicks)
+            if ok_pm:
+                return ActionResult(
+                    ok=True,
+                    action=action_name,
+                    delivery_used="postmessage",
+                    message=note_pm,
+                    details={"point": list(target_pt), "target": element.ref if element else None},
+                )
+            return ActionResult(ok=False, action=action_name, error_code="postmessage_unavailable", message=note_pm)
+
+        _wait_for_user_idle()
+        saved_cursor = _save_cursor_pos() if restore_focus else None
         prev_hwnd = win32gui.GetForegroundWindow()
         tier = "foreground"
         if window is not None:
@@ -1375,16 +1537,18 @@ class WindowsDesktopBackend(DesktopBackend):
         try:
             self._send_mouse_click(target_pt[0], target_pt[1], button=button, clicks=clicks)
         finally:
-            if restore_focus and window is not None:
-                time.sleep(0.05)
-                self._restore_focus(prev_hwnd, window.handle)
+            if restore_focus:
+                if window is not None:
+                    time.sleep(0.02)
+                    self._restore_focus(prev_hwnd, window.handle)
+                _restore_cursor_pos(saved_cursor)
 
         return ActionResult(
             ok=True,
             action=action_name,
             delivery_used=tier,
             message=f"Clicked physical pixel {target_pt} ({button} x{clicks}).",
-            details={"point": list(target_pt), "target": element.ref if element else None},
+            details={"point": list(target_pt), "target": element.ref if element else None, "cursor_restored": saved_cursor is not None},
         )
 
     def move_mouse(self, x: int, y: int) -> ActionResult:
@@ -1452,6 +1616,14 @@ class WindowsDesktopBackend(DesktopBackend):
                 return ActionResult(ok=False, action="scroll", error_code="background_unavailable", message="UIA ScrollPattern unavailable.")
 
         target_pt = point or (element.rect.center if element else (window.rect.center if window else None))
+        if delivery == "postmessage" and window is not None and target_pt is not None:
+            ok_pm, note_pm = self._try_l2_postmessage_scroll(window.handle, target_pt, delta, horizontal=horizontal)
+            if ok_pm:
+                return ActionResult(ok=True, action="scroll", delivery_used="postmessage", message=note_pm)
+            return ActionResult(ok=False, action="scroll", error_code="postmessage_unavailable", message=note_pm)
+
+        _wait_for_user_idle()
+        saved_cursor = _save_cursor_pos() if restore_focus else None
         prev_hwnd = win32gui.GetForegroundWindow()
         tier = "foreground"
         if window is not None:
@@ -1460,14 +1632,16 @@ class WindowsDesktopBackend(DesktopBackend):
             if target_pt:
                 ax, ay = _to_abs_coords(target_pt[0], target_pt[1])
                 _send_inputs([INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dx=ax, dy=ay, mouseData=0, dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, time=0, dwExtraInfo=0))])
-                time.sleep(0.02)
+                time.sleep(0.01)
             wheel_flag = MOUSEEVENTF_HWHEEL if horizontal else MOUSEEVENTF_WHEEL
             wheel_data = ctypes.c_uint32(int(delta) * 120).value
             _send_inputs([INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dx=0, dy=0, mouseData=wheel_data, dwFlags=wheel_flag, time=0, dwExtraInfo=0))])
         finally:
-            if restore_focus and window is not None:
-                time.sleep(0.04)
-                self._restore_focus(prev_hwnd, window.handle)
+            if restore_focus:
+                if window is not None:
+                    time.sleep(0.02)
+                    self._restore_focus(prev_hwnd, window.handle)
+                _restore_cursor_pos(saved_cursor)
         return ActionResult(ok=True, action="scroll", delivery_used=tier, message=f"Scrolled {'horizontally' if horizontal else 'vertically'} by {delta} notches.")
 
     def _readback_value(self, hwnd: int, element: ElementNode) -> str | None:
@@ -1561,6 +1735,15 @@ class WindowsDesktopBackend(DesktopBackend):
             elif delivery == "background":
                 return ActionResult(ok=False, action="type", error_code="background_unavailable", message=f"Background typing unavailable ({note}).")
 
+        if delivery == "postmessage" and window is not None:
+            pt_pm = element.rect.center if element is not None else None
+            ok_pm, note_pm = self._try_l2_postmessage_type(window.handle, pt_pm, text)
+            if ok_pm:
+                return ActionResult(ok=True, action="type", delivery_used="postmessage", message=note_pm, details={"chars": len(text)})
+            return ActionResult(ok=False, action="type", error_code="postmessage_unavailable", message=note_pm)
+
+        _wait_for_user_idle()
+        saved_cursor = _save_cursor_pos() if (restore_focus and element is not None) else None
         prev_hwnd = win32gui.GetForegroundWindow()
         tier = "foreground"
         if window is not None:
@@ -1577,12 +1760,12 @@ class WindowsDesktopBackend(DesktopBackend):
             if element is not None:
                 cx, cy = element.rect.center
                 self._send_mouse_click(cx, cy, button="left", clicks=1)
-                time.sleep(0.05)
+                time.sleep(0.025)
             if clear_first:
                 self._send_vk_combo([0x11, ord("A")])
-                time.sleep(0.03)
+                time.sleep(0.02)
                 self._send_vk_combo([0x08])
-                time.sleep(0.03)
+                time.sleep(0.02)
 
             if len(text) > 80 or "\n" in text:
                 self._paste_text_preserving_clipboard(text)
@@ -1591,12 +1774,14 @@ class WindowsDesktopBackend(DesktopBackend):
                 self._send_unicode_text(text)
                 method = "sendinput_unicode"
 
-            time.sleep(0.06)
+            time.sleep(0.03)
             readback_val = self._readback_value(window.handle, element) if (verify and window and element) else None
         finally:
-            if restore_focus and window is not None:
-                time.sleep(0.05)
-                self._restore_focus(prev_hwnd, window.handle)
+            if restore_focus:
+                if window is not None:
+                    time.sleep(0.02)
+                    self._restore_focus(prev_hwnd, window.handle)
+                _restore_cursor_pos(saved_cursor)
 
         details: dict[str, Any] = {"input_method": method, "chars": len(text)}
         if readback_val is not None:
@@ -1614,6 +1799,7 @@ class WindowsDesktopBackend(DesktopBackend):
         vk = _resolve_vk(key)
         if vk is None:
             return ActionResult(ok=False, action="press_key", error_code="unknown_key", message=f"Unrecognized key: '{key}'")
+        _wait_for_user_idle()
         prev_hwnd = win32gui.GetForegroundWindow()
         tier = "foreground"
         if window is not None:
@@ -1622,7 +1808,7 @@ class WindowsDesktopBackend(DesktopBackend):
             self._send_vk_combo([vk])
         finally:
             if restore_focus and window is not None:
-                time.sleep(0.04)
+                time.sleep(0.02)
                 self._restore_focus(prev_hwnd, window.handle)
         return ActionResult(ok=True, action="press_key", delivery_used=tier, message=f"Pressed key '{key}'.")
 
@@ -1633,6 +1819,7 @@ class WindowsDesktopBackend(DesktopBackend):
             if vk is None:
                 return ActionResult(ok=False, action="hotkey", error_code="unknown_key", message=f"Unrecognized key in hotkey: '{k}'")
             vks.append(vk)
+        _wait_for_user_idle()
         prev_hwnd = win32gui.GetForegroundWindow()
         tier = "foreground"
         if window is not None:
@@ -1641,7 +1828,7 @@ class WindowsDesktopBackend(DesktopBackend):
             self._send_vk_combo(vks)
         finally:
             if restore_focus and window is not None:
-                time.sleep(0.05)
+                time.sleep(0.02)
                 self._restore_focus(prev_hwnd, window.handle)
         return ActionResult(ok=True, action="hotkey", delivery_used=tier, message=f"Sent hotkey {'+'.join(keys)}.")
 

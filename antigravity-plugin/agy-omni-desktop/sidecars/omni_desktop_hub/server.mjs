@@ -111,6 +111,8 @@ export async function startServer({
   registerPostOnly('/api/recordings', () => activeBridge.recordings());
   registerPostOnly('/api/record/asset', data => activeBridge.readAsset(data?.path));
   registerPostOnly('/api/record/open-folder', data => activeBridge.openFolder(data?.path));
+  registerPostOnly('/api/ghost-cursor', data => activeBridge.ghostCursor(data?.state));
+  registerPostOnly('/api/media/doctor', () => activeBridge.mediaDoctor());
 
   await app.run();
   return app;

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omni-desktop-mcp"
-version = "0.4.1"
+version = "0.5.0"
 description = "Industrial desktop automation MCP server: COM UIA CacheRequest diffs, PrintWindow background capture, dual RapidOCR+WinRT OCR, OpenCV template matching, SoM grid, Macro v2 playbooks, rich clipboard, HTTP Bearer auth, and JSONL audit logs. Windows is supported; macOS/Linux are experimental stubs."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -41,12 +41,16 @@ vision = [
     "opencv-python-headless>=4.8",
     "numpy>=1.24",
 ]
+capture = [
+    "windows-capture>=2.0; sys_platform == 'win32'",
+]
 full = [
     "rapidocr>=2.0; python_version >= '3.13'",
     "onnxruntime>=1.19; python_version >= '3.13'",
     "rapidocr-onnxruntime>=1.4.0,<2; python_version < '3.13'",
     "opencv-python-headless>=4.8",
     "numpy>=1.24",
+    "windows-capture>=2.0; sys_platform == 'win32'",
 ]
 
 [project.urls]

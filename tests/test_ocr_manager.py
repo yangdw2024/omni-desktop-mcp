@@ -1,4 +1,4 @@
-"""Unit tests for dual-engine OcrManager: routing, fallback, and frame-hash micro-cache."""
+"""Unit tests for dual-engine OcrManager: fast-first WinRT routing, RapidOCR fallback, and frame-hash micro-cache."""
 
 from __future__ import annotations
 
@@ -27,14 +27,18 @@ class _FakeRapid:
 
 
 class _FakeWinRT:
-    def __init__(self):
+    def __init__(self, langs: list[str] | None = None, fail: bool = False):
         self.calls = 0
+        self._langs = ["en-US", "zh-Hans-CN"] if langs is None else langs
+        self._fail = fail
 
     def available_languages(self):
-        return ["en-US", "zh-Hans-CN"]
+        return list(self._langs)
 
     def recognize(self, image: Image.Image, lang: str = "auto"):
         self.calls += 1
+        if self._fail:
+            raise RuntimeError("winrt failed")
         return [{"text": "WinRTLine", "x": 5, "y": 8, "w": 60, "h": 16}]
 
 
@@ -44,7 +48,8 @@ def _sample_img(color: str = "white") -> Image.Image:
     return im
 
 
-def test_auto_prefers_rapid_and_caches_identical_frames():
+def test_auto_prefers_fast_winrt_and_caches_identical_frames(monkeypatch):
+    monkeypatch.delenv("OMNI_DESKTOP_OCR_ENGINE", raising=False)
     rapid = _FakeRapid(installed=True)
     winrt = _FakeWinRT()
     mgr = OcrManager(rapid=rapid, winrt=winrt)
@@ -53,37 +58,42 @@ def test_auto_prefers_rapid_and_caches_identical_frames():
     origin = Rect(100, 200, 200, 100)
 
     items1, eng1, hit1 = mgr.recognize(img, origin, "w1", engine="auto")
-    assert eng1 == "rapidocr" and hit1 is False
-    assert rapid.calls == 1 and winrt.calls == 0
-    assert items1[0].text == "RapidLine"
-    assert items1[0].rect == Rect(110, 220, 80, 18)
+    assert eng1 == "winrt" and hit1 is False
+    assert winrt.calls == 1 and rapid.calls == 0
+    assert items1[0].text == "WinRTLine"
+    assert items1[0].rect == Rect(105, 208, 60, 16)
 
     # Identical frame should hit cache (0 extra OCR calls)
     items2, eng2, hit2 = mgr.recognize(img, origin, "w1", engine="auto")
-    assert eng2 == "rapidocr" and hit2 is True
-    assert rapid.calls == 1
-    assert items2[0].text == "RapidLine"
-
-    # Explicit winrt override works even when RapidOCR is installed
-    items3, eng3, hit3 = mgr.recognize(img, origin, "w1", engine="winrt")
-    assert eng3 == "winrt" and hit3 is False
+    assert eng2 == "winrt" and hit2 is True
     assert winrt.calls == 1
-    assert items3[0].text == "WinRTLine"
+    assert items2[0].text == "WinRTLine"
+
+    # Explicit rapidocr override works even when WinRT is available
+    items3, eng3, hit3 = mgr.recognize(img, origin, "w1", engine="rapidocr")
+    assert eng3 == "rapidocr" and hit3 is False
+    assert rapid.calls == 1
+    assert items3[0].text == "RapidLine"
 
 
-def test_auto_falls_back_to_winrt_when_rapid_missing_or_errors():
-    # Case 1: RapidOCR not installed
-    rapid_missing = _FakeRapid(installed=False)
-    winrt = _FakeWinRT()
-    mgr = OcrManager(rapid=rapid_missing, winrt=winrt)
+def test_auto_fallbacks_between_winrt_and_rapidocr(monkeypatch):
+    monkeypatch.delenv("OMNI_DESKTOP_OCR_ENGINE", raising=False)
+
+    # Case 1: WinRT has no languages -> routes to RapidOCR
+    rapid = _FakeRapid(installed=True)
+    winrt_empty = _FakeWinRT(langs=[])
+    mgr = OcrManager(rapid=rapid, winrt=winrt_empty)
     items, eng, hit = mgr.recognize(_sample_img(), Rect(0, 0, 200, 100), "w1", engine="auto")
-    assert eng == "winrt" and hit is False and items[0].text == "WinRTLine"
-    with pytest.raises(RuntimeError, match="RapidOCR requested"):
-        mgr.recognize(_sample_img(), Rect(0, 0, 200, 100), "w1", engine="rapidocr")
+    assert eng == "rapidocr" and hit is False and items[0].text == "RapidLine"
 
-    # Case 2: RapidOCR throws in auto mode -> seamlessly degrades to WinRT
-    rapid_broken = _FakeRapid(installed=True, fail=True)
-    winrt2 = _FakeWinRT()
-    mgr2 = OcrManager(rapid=rapid_broken, winrt=winrt2)
+    # Case 2: WinRT throws in auto mode -> seamlessly degrades to RapidOCR
+    rapid2 = _FakeRapid(installed=True)
+    winrt_broken = _FakeWinRT(fail=True)
+    mgr2 = OcrManager(rapid=rapid2, winrt=winrt_broken)
     items2, eng2, _ = mgr2.recognize(_sample_img("gray"), Rect(0, 0, 200, 100), "w1", engine="auto")
-    assert eng2 == "winrt" and items2[0].text == "WinRTLine"
+    assert eng2 == "rapidocr" and items2[0].text == "RapidLine"
+
+    # Case 3: RapidOCR explicitly requested when missing -> clear error
+    mgr3 = OcrManager(rapid=_FakeRapid(installed=False), winrt=_FakeWinRT())
+    with pytest.raises(RuntimeError, match="RapidOCR requested"):
+        mgr3.recognize(_sample_img(), Rect(0, 0, 200, 100), "w1", engine="rapidocr")

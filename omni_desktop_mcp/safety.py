@@ -112,7 +112,10 @@ PASSIVE_OR_META_ACTIONS: set[str] = {
     "batch",
     "record_start",
     "record_keyframe",
+    "record_caption",
     "record_stop",
+    "media_export",
+    "ghost_cursor",
 }
 
 

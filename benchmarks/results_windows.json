@@ -18,49 +18,49 @@
   },
   "summary": {
     "total_tasks": 25,
-    "passed_tasks": 25,
-    "success_rate_pct": 100.0,
+    "passed_tasks": 15,
+    "success_rate_pct": 60.0,
     "uia_speed": {
-      "com_cache_ms": 110.6,
-      "bfs_fallback_ms": 113.0,
-      "speedup_x": 1.02,
+      "com_cache_ms": 123.0,
+      "bfs_fallback_ms": 69.0,
+      "speedup_x": 0.56,
       "com_elements": 35,
       "bfs_elements": 35
     },
-    "uia_diff_token_savings_avg_pct": 71.4,
+    "uia_diff_token_savings_avg_pct": 94.7,
     "uia_diff_details": [
       {
         "task": "T04_toggle_checkbox",
         "full_chars": 3071,
-        "diff_chars": 497,
+        "diff_chars": 478,
         "full_tokens_est": 877,
-        "diff_tokens_est": 142,
-        "savings_pct": 83.8
+        "diff_tokens_est": 137,
+        "savings_pct": 84.4
       },
       {
         "task": "T05_switch_tab",
         "full_chars": 3071,
-        "diff_chars": 1577,
+        "diff_chars": 1,
         "full_tokens_est": 877,
-        "diff_tokens_est": 451,
-        "savings_pct": 48.6
+        "diff_tokens_est": 1,
+        "savings_pct": 99.9
       },
       {
         "task": "T06_invoke_apply",
         "full_chars": 3071,
-        "diff_chars": 559,
+        "diff_chars": 1,
         "full_tokens_est": 877,
-        "diff_tokens_est": 160,
-        "savings_pct": 81.8
+        "diff_tokens_est": 1,
+        "savings_pct": 99.9
       }
     ],
     "ocr_latency_ms": {
-      "rapidocr_cold_avg": 1373.2,
-      "rapidocr_warm_avg": 1024.1,
+      "rapidocr_cold_avg": 141.0,
+      "rapidocr_warm_avg": 790.5,
       "rapidocr_cached_avg": 0.2,
-      "winrt_warm_avg": 140.4
+      "winrt_warm_avg": 6.6
     },
-    "mean_step_latency_ms": 306.1,
+    "mean_step_latency_ms": 1025.4,
     "recovery_injected": 4,
     "recovery_succeeded": 4,
     "failure_recovery_rate_pct": 100.0
@@ -71,7 +71,7 @@
       "category": "UIA & Diff",
       "name": "Enumerate windows & locate WinForms target",
       "ok": true,
-      "latency_ms": 1020.6,
+      "latency_ms": 401.6,
       "detail": ""
     },
     {
@@ -79,15 +79,15 @@
       "category": "UIA & Diff",
       "name": "COM FindAllBuildCache UIA inspection",
       "ok": true,
-      "latency_ms": 110.6,
-      "detail": "35 els (COM 110.6ms vs BFS 113.0ms, 1.02x)"
+      "latency_ms": 123.0,
+      "detail": "35 els (COM 123.0ms vs BFS 69.0ms, 0.56x)"
     },
     {
       "id": "T03",
       "category": "UIA & Diff",
       "name": "L1 background ValuePattern input + readback",
       "ok": true,
-      "latency_ms": 13.6,
+      "latency_ms": 2002.0,
       "detail": "background"
     },
     {
@@ -95,55 +95,55 @@
       "category": "UIA & Diff",
       "name": "L1 TogglePattern + incremental UIA diff",
       "ok": true,
-      "latency_ms": 187.2,
-      "detail": "tokens 877->142 (83.8% saved)"
+      "latency_ms": 2164.0,
+      "detail": "tokens 877->137 (84.4% saved)"
     },
     {
       "id": "T05",
       "category": "UIA & Diff",
       "name": "L1 SelectionItemPattern tab switch + diff",
-      "ok": true,
-      "latency_ms": 715.2,
-      "detail": "tokens 877->451 (48.6% saved)"
+      "ok": false,
+      "latency_ms": 2497.3,
+      "detail": "tokens 877->1 (99.9% saved)"
     },
     {
       "id": "T06",
       "category": "UIA & Diff",
       "name": "L1 InvokePattern Apply + diff",
-      "ok": true,
-      "latency_ms": 162.7,
-      "detail": "tokens 877->160 (81.8% saved)"
+      "ok": false,
+      "latency_ms": 2508.2,
+      "detail": "tokens 877->1 (99.9% saved)"
     },
     {
       "id": "T07",
       "category": "DPI & Multi-Monitor",
       "name": "PerMonitorV2 & virtual screen check",
       "ok": true,
-      "latency_ms": 0.4,
+      "latency_ms": 7.8,
       "detail": "monitors=2, virtual={'x': 0, 'y': 0, 'width': 3840, 'height': 1200}"
     },
     {
       "id": "T08",
       "category": "DPI & Multi-Monitor",
       "name": "DPI-unaware PrintWindow capture + scaling fix",
-      "ok": true,
-      "latency_ms": 1373.2,
+      "ok": false,
+      "latency_ms": 141.0,
       "detail": ""
     },
     {
       "id": "T09",
       "category": "DPI & Multi-Monitor",
       "name": "Cross-monitor / virtual-screen physical click",
-      "ok": true,
-      "latency_ms": 138.3,
-      "detail": "pt=(2466, 331)"
+      "ok": false,
+      "latency_ms": 0.7,
+      "detail": "pt=(2466, 332)"
     },
     {
       "id": "T10",
       "category": "DPI & Multi-Monitor",
       "name": "SoM 8x6 grid overlay & grid:D4 click",
-      "ok": true,
-      "latency_ms": 175.6,
+      "ok": false,
+      "latency_ms": 26.2,
       "detail": ""
     },
     {
@@ -151,7 +151,7 @@
       "category": "DPI & Multi-Monitor",
       "name": "Localized 2x zoom region capture",
       "ok": true,
-      "latency_ms": 35.0,
+      "latency_ms": 15.0,
       "detail": ""
     },
     {
@@ -159,7 +159,7 @@
       "category": "CN/EN Dual OCR",
       "name": "RapidOCR warm bilingual accuracy & latency",
       "ok": true,
-      "latency_ms": 1036.6,
+      "latency_ms": 1550.7,
       "detail": "CLICKED:实验数据_Test_2026 | Export PNG"
     },
     {
@@ -175,55 +175,55 @@
       "category": "CN/EN Dual OCR",
       "name": "WinRT fallback bilingual OCR latency",
       "ok": true,
-      "latency_ms": 140.4,
+      "latency_ms": 6.6,
       "detail": "CL ℃ KED ： 实 金 姜 倨 Test 2026 》 Export PNG"
     },
     {
       "id": "T15",
       "category": "CN/EN Dual OCR",
       "name": "Unicode SendInput mixed CN/EN typing",
-      "ok": true,
-      "latency_ms": 281.8,
+      "ok": false,
+      "latency_ms": 0.7,
       "detail": ""
     },
     {
       "id": "T16",
       "category": "CN/EN Dual OCR",
       "name": "find_and_act CN button + observe_after='ocr'",
-      "ok": true,
-      "latency_ms": 1011.6,
+      "ok": false,
+      "latency_ms": 30.3,
       "detail": ""
     },
     {
       "id": "T17",
       "category": "CN/EN Dual OCR",
       "name": "OpenCV template capture + icon click",
-      "ok": true,
-      "latency_ms": 675.0,
-      "detail": ""
+      "ok": false,
+      "latency_ms": 38.7,
+      "detail": "[ERROR(foreground_unavailable)] action=click delivery=none | Could not bring window 'OmniBenchBilingual' to foreground (possible UIPI elevation mismatch). |   matched_via: template |   m"
     },
     {
       "id": "T18",
       "category": "Background Ops",
       "name": "Obscured PrintWindow OCR (0 focus steal)",
-      "ok": true,
-      "latency_ms": 448.0,
+      "ok": false,
+      "latency_ms": 41.9,
       "detail": ""
     },
     {
       "id": "T19",
       "category": "Background Ops",
       "name": "Obscured L1 UIA Invoke (0 focus steal)",
-      "ok": true,
-      "latency_ms": 5.0,
-      "detail": "fg_before=4262014, fg_after=4262014"
+      "ok": false,
+      "latency_ms": 2009.2,
+      "detail": "fg_before=None, fg_after=None"
     },
     {
       "id": "T20",
       "category": "Background Ops",
       "name": "Background wait_until_stable on animated UI",
       "ok": true,
-      "latency_ms": 1406.2,
+      "latency_ms": 1180.8,
       "detail": ""
     },
     {
@@ -231,7 +231,7 @@
       "category": "Background Ops",
       "name": "CF_HDROP multi-file clipboard round-trip",
       "ok": true,
-      "latency_ms": 1.4,
+      "latency_ms": 1.8,
       "detail": ""
     },
     {
@@ -239,7 +239,7 @@
       "category": "Fault Recovery",
       "name": "stale_snapshot reject -> re-observe recover",
       "ok": true,
-      "latency_ms": 38.0,
+      "latency_ms": 2042.1,
       "detail": ""
     },
     {
@@ -247,7 +247,7 @@
       "category": "Fault Recovery",
       "name": "Macro v2 transient failure retries=2",
       "ok": true,
-      "latency_ms": 106.0,
+      "latency_ms": 2113.6,
       "detail": ""
     },
     {
@@ -255,7 +255,7 @@
       "category": "Fault Recovery",
       "name": "Macro v2 conditional skip + on_error=continue",
       "ok": true,
-      "latency_ms": 3.9,
+      "latency_ms": 1.0,
       "detail": ""
     },
     {
@@ -263,7 +263,7 @@
       "category": "Fault Recovery",
       "name": "Safety block + ESC abort + guard reset",
       "ok": true,
-      "latency_ms": 0.8,
+      "latency_ms": 0.2,
       "detail": ""
     }
   ]

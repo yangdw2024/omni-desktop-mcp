@@ -9,7 +9,10 @@ import time
 from pathlib import Path
 from typing import Any
 
+from omni_desktop_mcp.ghost_cursor import get_ghost_cursor_enabled, set_ghost_cursor_enabled
 from omni_desktop_mcp.macros import validate_macro_name
+from omni_desktop_mcp.media.ffmpeg_tools import doctor as media_doctor
+from omni_desktop_mcp.media.presets import PRESETS
 from omni_desktop_mcp.models import ElementNode, OcrItem, WindowInfo
 from omni_desktop_mcp.recorder import (
     capture_keyframe_image,
@@ -223,12 +226,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_rstart = sub.add_parser("record-start", help="Start background Demo Studio window recording.")
     p_rstart.add_argument("--window", default=None)
     p_rstart.add_argument("--handle", type=int, default=None)
-    p_rstart.add_argument("--fps", type=int, default=6)
+    p_rstart.add_argument("--fps", type=int, default=15)
     p_rstart.add_argument("--max-width", type=int, default=1280)
     p_rstart.add_argument("--format", dest="fmt", choices=["gif", "mp4", "both"], default="both")
     p_rstart.add_argument("--name", default=None)
     p_rstart.add_argument("--output-dir", default=None)
     p_rstart.add_argument("--max-duration", type=int, default=180)
+    p_rstart.add_argument("--capture", choices=["auto", "window", "screen", "printwindow"], default="auto")
+    p_rstart.add_argument("--no-overlay", action="store_true")
+    p_rstart.add_argument("--zoom", action="store_true")
+    p_rstart.add_argument("--presets", default=None)
+
+    p_gc = sub.add_parser("ghost-cursor", help="Get or set the live desktop Ghost Cursor toggle.")
+    p_gc.add_argument("--state", choices=["status", "on", "off", "toggle"], default="status")
+
+    sub.add_parser("media-doctor", help="Check FFmpeg, hardware encoders, WGC, and available presets.")
 
     p_rkf = sub.add_parser("record-keyframe", help="Capture a background keyframe PNG.")
     p_rkf.add_argument("--window", default=None)
@@ -250,6 +262,18 @@ def run_cli(argv: list[str] | None = None, controller: OmniDesktopController | N
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    if args.command == "ghost-cursor":
+        if args.state == "on":
+            return set_ghost_cursor_enabled(True)
+        if args.state == "off":
+            return set_ghost_cursor_enabled(False)
+        if args.state == "toggle":
+            return set_ghost_cursor_enabled(not get_ghost_cursor_enabled())
+        return {"ok": True, "ghost_cursor": get_ghost_cursor_enabled()}
+    if args.command == "media-doctor":
+        rep = media_doctor()
+        rep["presets"] = {k: p.description for k, p in PRESETS.items()}
+        return rep
     if args.command == "record-status":
         return get_recording_status()
     if args.command == "recordings":
@@ -266,6 +290,10 @@ def run_cli(argv: list[str] | None = None, controller: OmniDesktopController | N
             name=args.name,
             output_dir=args.output_dir,
             max_duration_sec=args.max_duration,
+            capture=args.capture,
+            overlay=not args.no_overlay,
+            zoom=args.zoom,
+            presets=args.presets,
         )
 
     ctrl = controller or OmniDesktopController()

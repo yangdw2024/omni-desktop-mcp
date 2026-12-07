@@ -289,9 +289,11 @@ test('Demo Studio recording validators and asset read sandbox work safely', () =
   assert.throws(() => validateRecordStartParams({ format: 'avi' }), /invalid_format/);
   assert.throws(() => validateKeyframeParams({ handle: -1 }), /invalid_handle/);
 
-  const rec = validateRecordStartParams({ format: 'both', fps: 20, maxWidth: 1280, name: 'demo' });
-  assert.equal(rec.fps, 15);
+  const rec = validateRecordStartParams({ format: 'both', fps: 60, maxWidth: 1280, name: 'demo', capture: 'screen', zoom: true });
+  assert.equal(rec.fps, 30);
   assert.equal(rec.format, 'both');
+  assert.equal(rec.capture, 'screen');
+  assert.equal(rec.zoom, true);
 
   const tmp = mkdtempSync(join(tmpdir(), 'omni-rec-asset-'));
   try {

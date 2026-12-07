@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 export const MACRO_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const INSPECT_MODES = new Set(['tree', 'screenshot', 'hybrid']);
 export const RECORD_FORMATS = new Set(['gif', 'mp4', 'both']);
+export const RECORD_CAPTURES = new Set(['auto', 'window', 'screen', 'printwindow']);
+export const GHOST_STATES = new Set(['status', 'on', 'off', 'toggle']);
 
 const DEFAULT_PLUGIN_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -162,15 +164,21 @@ export function validateRecordStartParams(body = {}) {
   if (!RECORD_FORMATS.has(fmt)) {
     throw new Error(`invalid_format: '${fmt}' must be gif, mp4, or both`);
   }
-  const rawFps = Number(body?.fps ?? 6);
-  const fps = Number.isFinite(rawFps) ? Math.max(1, Math.min(15, Math.round(rawFps))) : 6;
+  const rawFps = Number(body?.fps ?? 15);
+  const fps = Number.isFinite(rawFps) ? Math.max(1, Math.min(30, Math.round(rawFps))) : 15;
   const rawWidth = Number(body?.maxWidth ?? body?.max_width ?? 1280);
-  const maxWidth = Number.isFinite(rawWidth) ? Math.max(320, Math.min(2560, Math.round(rawWidth))) : 1280;
+  const maxWidth = Number.isFinite(rawWidth) ? Math.max(320, Math.min(3840, Math.round(rawWidth))) : 1280;
   const rawMaxDur = Number(body?.maxDuration ?? body?.max_duration ?? 180);
-  const maxDuration = Number.isFinite(rawMaxDur) ? Math.max(5, Math.min(600, Math.round(rawMaxDur))) : 180;
+  const maxDuration = Number.isFinite(rawMaxDur) ? Math.max(5, Math.min(1800, Math.round(rawMaxDur))) : 180;
   const name = typeof body?.name === 'string' ? body.name.trim().slice(0, 64) : '';
   const outputDir = typeof body?.outputDir === 'string' ? body.outputDir.trim().slice(0, 320) : '';
-  return { handle, window: windowQuery, format: fmt, fps, maxWidth, maxDuration, name, outputDir };
+  const capture = typeof body?.capture === 'string' && RECORD_CAPTURES.has(body.capture.trim().toLowerCase())
+    ? body.capture.trim().toLowerCase()
+    : 'auto';
+  const overlay = body?.overlay !== false;
+  const zoom = body?.zoom === true;
+  const presets = typeof body?.presets === 'string' ? body.presets.trim().slice(0, 160) : '';
+  return { handle, window: windowQuery, format: fmt, fps, maxWidth, maxDuration, name, outputDir, capture, overlay, zoom, presets };
 }
 
 export function validateKeyframeParams(body = {}) {
@@ -339,13 +347,22 @@ export function createBridge({ pluginDir = DEFAULT_PLUGIN_DIR, env = process.env
         '--max-width', String(clean.maxWidth),
         '--format', clean.format,
         '--max-duration', String(clean.maxDuration),
+        '--capture', clean.capture,
       ];
+      if (!clean.overlay) args.push('--no-overlay');
+      if (clean.zoom) args.push('--zoom');
+      if (clean.presets) args.push('--presets', clean.presets);
       if (clean.handle !== null) args.push('--handle', String(clean.handle));
       else if (clean.window) args.push('--window', clean.window);
       if (clean.name) args.push('--name', clean.name);
       if (clean.outputDir) args.push('--output-dir', clean.outputDir);
       return run(args, 15_000);
     },
+    ghostCursor: state => {
+      const s = typeof state === 'string' && GHOST_STATES.has(state.trim().toLowerCase()) ? state.trim().toLowerCase() : 'status';
+      return run(['ghost-cursor', '--state', s], 10_000);
+    },
+    mediaDoctor: () => run(['media-doctor'], 20_000),
     recordKeyframe: params => {
       const clean = validateKeyframeParams(params);
       const args = ['record-keyframe', '--label', clean.label, '--max-width', String(clean.maxWidth)];

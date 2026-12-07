@@ -66,7 +66,7 @@ class _WinRTOcrClient:
         fd, tmp_path = tempfile.mkstemp(suffix=".png")
         os.close(fd)
         try:
-            image.save(tmp_path, format="PNG")
+            image.save(tmp_path, format="PNG", compress_level=1)
             with self._lock:
                 self._ensure_started()
                 assert self._proc is not None and self._proc.stdin is not None and self._proc.stdout is not None
@@ -255,11 +255,13 @@ class OcrManager:
 
     def capabilities(self) -> dict[str, Any]:
         rapid_ok = self._rapid.is_installed()
+        winrt_langs = self._winrt.available_languages()
+        default_eng = "winrt" if winrt_langs else ("rapidocr" if rapid_ok else "winrt")
         return {
-            "default_engine": "rapidocr" if rapid_ok else "winrt",
+            "default_engine": default_eng,
             "rapidocr_installed": rapid_ok,
             "rapidocr_api": getattr(self._rapid, "api_version", None),
-            "winrt_languages": self._winrt.available_languages(),
+            "winrt_languages": winrt_langs,
             "last_engine_used": self._last_engine_used,
             "last_cache_hit": self._last_cache_hit,
         }
@@ -270,11 +272,18 @@ class OcrManager:
 
     def _select_engine(self, requested: str) -> str:
         req = (requested or "auto").strip().lower()
+        if req == "auto":
+            env_pref = os.environ.get("OMNI_DESKTOP_OCR_ENGINE", "").strip().lower()
+            if env_pref in {"rapidocr", "winrt"}:
+                req = env_pref
         if req == "rapidocr":
             if not self._rapid.is_installed():
                 raise RuntimeError("RapidOCR requested but not installed. Run: pip install omni-desktop-mcp[ocr]")
             return "rapidocr"
         if req == "winrt":
+            return "winrt"
+        # Fast-first routing: WinRT (~140 ms) when languages are installed, else RapidOCR.
+        if self._winrt.available_languages():
             return "winrt"
         return "rapidocr" if self._rapid.is_installed() else "winrt"
 
@@ -298,16 +307,23 @@ class OcrManager:
             return self._to_items(raw_lines, origin_rect, window_ref), selected, True
 
         used = selected
-        if selected == "rapidocr":
+        is_auto = (engine or "auto").strip().lower() == "auto"
+        if selected == "winrt":
+            try:
+                raw_lines = self._winrt.recognize(image, lang=lang)
+            except Exception:
+                if not is_auto or not self._rapid.is_installed():
+                    raise
+                used = "rapidocr"
+                raw_lines = self._rapid.recognize(image)
+        else:
             try:
                 raw_lines = self._rapid.recognize(image)
             except Exception:
-                if (engine or "auto").strip().lower() == "rapidocr":
+                if not is_auto:
                     raise
                 used = "winrt"
                 raw_lines = self._winrt.recognize(image, lang=lang)
-        else:
-            raw_lines = self._winrt.recognize(image, lang=lang)
 
         self._last_engine_used = used
         self._last_cache_hit = False
