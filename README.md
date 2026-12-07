@@ -1,5 +1,7 @@
 # Omni-Desktop-MCP
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24932744.svg)](https://doi.org/10.5281/zenodo.24932744)
+
 **Windows-first desktop automation MCP server** — built around **COM UIA Tree Diffs**, **Background `PrintWindow` Capture**, **Dual Adaptive OCR (RapidOCR + WinRT)**, and **Hardened Safety Guardrails**, exposed through **three stable tools** (`desktop_observe`, `desktop_act`, `desktop_status`) to keep prompt KV caches intact across **DeepSeek Harness (DSH)**, **Antigravity (`agy`)**, **Codex**, **Trae CN**, and **Doubao**.
 
 > **Production Support Scope (Important)**
