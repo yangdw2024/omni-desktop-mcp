@@ -31,10 +31,10 @@ from omni_desktop_mcp.backends.base import DesktopBackend
 from omni_desktop_mcp.backends.ocr import compute_frame_hash
 from omni_desktop_mcp.backends.vision import draw_som_grid
 from omni_desktop_mcp.media.capture import open_source, to_image
-from omni_desktop_mcp.media.ffmpeg_tools import contact_sheet, ffprobe_info, find_ffmpeg
+from omni_desktop_mcp.media.ffmpeg_tools import contact_sheet, detect_douyin_cli, ffprobe_info, find_ffmpeg
 from omni_desktop_mcp.media.overlay import OverlayRenderer, OverlayStyle, Timeline, load_events, write_srt
 from omni_desktop_mcp.media.pipeline import RawStreamEncoder, compose, export_preset, fit_size, legacy_frames_to_mp4
-from omni_desktop_mcp.media.presets import get_preset, parse_preset_list
+from omni_desktop_mcp.media.presets import check as check_preset, get_preset, parse_preset_list
 from omni_desktop_mcp.models import Rect, WindowInfo
 
 SLUG_RE = re.compile(r"[^A-Za-z0-9_-]+")
@@ -542,14 +542,313 @@ def add_caption(text: str, base_dir: Path | None = None) -> dict[str, Any]:
     return {"ok": True, "caption": clean, "t": ev.get("t") if ev else None, "session_dir": status.get("session_dir")}
 
 
+def _probe_if_exists(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    info = ffprobe_info(path)
+    if info.get("ok"):
+        return info
+    return {"ok": False, "path": str(path), "size_bytes": path.stat().st_size, "error": info.get("error")}
+
+
+def build_trajectory(
+    session_dir: Path,
+    *,
+    state: dict[str, Any] | None = None,
+    cap: dict[str, Any] | None = None,
+    outputs: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build Preview Protocol v1 trajectory.json decoupling Producer (record) from Consumer (inspect/diff)."""
+    sdir = Path(session_dir)
+    st = dict(state if state is not None else (_read_json(sdir / "state.json") or {}))
+    out_map = dict(outputs if outputs is not None else (st.get("outputs") or {}))
+    tl = Timeline.load(sdir)
+    events = load_events(sdir)
+    keyframes_raw = _read_keyframes_jsonl(sdir)
+
+    t0 = float(cap["t0"]) if (cap and cap.get("t0") is not None) else (tl.t0 if tl else None)
+    fps = float(tl.fps if tl else (st.get("fps") or 15))
+    frame_w = int(cap["frame_w"]) if (cap and cap.get("frame_w") is not None) else (tl.frame_w if tl else 0)
+    frame_h = int(cap["frame_h"]) if (cap and cap.get("frame_h") is not None) else (tl.frame_h if tl else 0)
+
+    steps: list[dict[str, Any]] = []
+    for idx, ev in enumerate(events):
+        t_val = float(ev["t"])
+        rel_sec = round(t_val - t0, 3) if t0 is not None else None
+        frame_idx = tl.frame_index(t_val) if tl else (max(0, int(round((t_val - t0) * fps))) if t0 is not None else None)
+        x = ev.get("x")
+        y = ev.get("y")
+        fx = fy = None
+        if tl is not None and frame_idx is not None and x is not None and y is not None:
+            try:
+                fx_v, fy_v = tl.to_frame(frame_idx, float(x), float(y))
+                fx, fy = round(fx_v, 1), round(fy_v, 1)
+            except Exception:
+                pass
+        steps.append(
+            {
+                "step_index": idx,
+                "t": t_val,
+                "rel_sec": rel_sec,
+                "frame_index": frame_idx,
+                "kind": ev.get("kind"),
+                "x": x,
+                "y": y,
+                "frame_x": fx,
+                "frame_y": fy,
+                "text": ev.get("text"),
+                "keys": ev.get("keys"),
+                "window": ev.get("window"),
+            }
+        )
+
+    keyframes: list[dict[str, Any]] = []
+    for kf in keyframes_raw:
+        kpath = Path(str(kf.get("path", "")))
+        entry = dict(kf)
+        entry["exists"] = kpath.is_file()
+        keyframes.append(entry)
+
+    demo_mp4_raw = (out_map.get("mp4") or {}).get("path") if isinstance(out_map.get("mp4"), dict) else None
+    demo_gif_raw = (out_map.get("gif") or {}).get("path") if isinstance(out_map.get("gif"), dict) else None
+    demo_mp4 = Path(demo_mp4_raw) if demo_mp4_raw else (sdir / "demo.mp4")
+    master_mp4 = Path(out_map["master"]) if isinstance(out_map.get("master"), str) else (sdir / "master.mp4")
+    if demo_gif_raw:
+        demo_gif = Path(demo_gif_raw)
+    elif (sdir / "demo_github-gif.gif").is_file():
+        demo_gif = sdir / "demo_github-gif.gif"
+    else:
+        demo_gif = sdir / "demo.gif"
+    sheet_png = Path(out_map["contact_sheet"]) if isinstance(out_map.get("contact_sheet"), str) else (sdir / "contact_sheet.png")
+    captions_srt = Path(out_map["captions_srt"]) if isinstance(out_map.get("captions_srt"), str) else (sdir / "captions.srt")
+    readme_md = Path(out_map["readme_snippet"]) if isinstance(out_map.get("readme_snippet"), str) else (sdir / "README_SNIPPET.md")
+
+    ffprobe_map: dict[str, Any] = {}
+    demo_probe = _probe_if_exists(demo_mp4)
+    if demo_probe:
+        ffprobe_map["demo_mp4"] = demo_probe
+    master_probe = _probe_if_exists(master_mp4)
+    if master_probe:
+        ffprobe_map["master_mp4"] = master_probe
+    if demo_gif.is_file():
+        ffprobe_map["demo_gif"] = _probe_if_exists(demo_gif)
+
+    duration_sec = (
+        (demo_probe or {}).get("duration_sec")
+        or (master_probe or {}).get("duration_sec")
+        or st.get("elapsed_sec")
+        or 0.0
+    )
+    if (not frame_w or not frame_h) and demo_probe and demo_probe.get("ok"):
+        frame_w = int(demo_probe.get("width") or 0)
+        frame_h = int(demo_probe.get("height") or 0)
+
+    exports = out_map.get("exports") or []
+    return {
+        "schema_version": "1.0",
+        "protocol": "omni-desktop.preview.v1",
+        "generated_at": _utc_now(),
+        "session": {
+            "session_id": st.get("session_id") or sdir.name,
+            "session_dir": str(sdir),
+            "status": st.get("status", "unknown"),
+            "window": st.get("window"),
+            "handle": st.get("handle"),
+            "started_at": st.get("started_at"),
+            "finished_at": st.get("finished_at"),
+            "capture": st.get("capture"),
+            "capture_fallback": st.get("capture_fallback"),
+            "encoder": st.get("encoder"),
+            "fps": fps,
+            "max_width": st.get("max_width"),
+            "format": st.get("format"),
+            "elapsed_sec": st.get("elapsed_sec", 0.0),
+            "frames_captured": st.get("frames_captured", 0),
+            "unique_frames": st.get("unique_frames", 0),
+        },
+        "timeline": {
+            "t0": t0,
+            "fps": fps,
+            "frame_w": frame_w,
+            "frame_h": frame_h,
+            "duration_sec": duration_sec,
+        },
+        "steps": steps,
+        "keyframes": keyframes,
+        "bundle": {
+            "master_mp4": str(master_mp4) if master_mp4.is_file() else None,
+            "demo_mp4": str(demo_mp4) if demo_mp4.is_file() else None,
+            "demo_gif": str(demo_gif) if demo_gif.is_file() else None,
+            "contact_sheet_png": str(sheet_png) if sheet_png.is_file() else None,
+            "captions_srt": str(captions_srt) if captions_srt.is_file() else None,
+            "readme_snippet_md": str(readme_md) if readme_md.is_file() else None,
+            "exports": exports,
+            "ffprobe": ffprobe_map,
+        },
+    }
+
+
+def write_trajectory(
+    session_dir: Path,
+    *,
+    state: dict[str, Any] | None = None,
+    cap: dict[str, Any] | None = None,
+    outputs: dict[str, Any] | None = None,
+) -> Path:
+    traj = build_trajectory(session_dir, state=state, cap=cap, outputs=outputs)
+    out_path = Path(session_dir) / "trajectory.json"
+    _write_json(out_path, traj)
+    return out_path
+
+
 def _latest_session(base_dir: Path | None = None) -> Path | None:
     root = base_dir or default_recordings_dir()
     if not root.is_dir():
         return None
     for child in sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-        if child.is_dir() and ((child / "demo.mp4").is_file() or (child / "master.mp4").is_file()):
+        if child.is_dir() and (
+            (child / "trajectory.json").is_file()
+            or (child / "demo.mp4").is_file()
+            or (child / "master.mp4").is_file()
+            or (child / "demo.gif").is_file()
+            or (child / "state.json").is_file()
+        ):
             return child
     return None
+
+
+def inspect_recording(session_dir: str | Path | None = None, *, base_dir: Path | None = None) -> dict[str, Any]:
+    """Consumer API: inspect a recording session via Preview Protocol trajectory.json."""
+    if session_dir:
+        sdir = Path(str(session_dir)).expanduser().resolve()
+    else:
+        found = _latest_session(base_dir)
+        if found is None:
+            return {"ok": False, "error": "no_recording_found"}
+        sdir = found
+    if not sdir.is_dir():
+        return {"ok": False, "error": f"session_not_found: {sdir}"}
+    traj_path = sdir / "trajectory.json"
+    traj = _read_json(traj_path)
+    if traj is None or traj.get("protocol") != "omni-desktop.preview.v1":
+        traj = build_trajectory(sdir)
+    return {"ok": True, "session_dir": str(sdir), "trajectory_path": str(traj_path) if traj_path.is_file() else None, "trajectory": traj}
+
+
+def diff_recordings(session_a: str | Path, session_b: str | Path) -> dict[str, Any]:
+    """Compare two recording sessions across timeline, steps, keyframes, and bundle artifacts."""
+    a_res = inspect_recording(session_a)
+    if not a_res.get("ok"):
+        return {"ok": False, "error": f"session_a: {a_res.get('error')}"}
+    b_res = inspect_recording(session_b)
+    if not b_res.get("ok"):
+        return {"ok": False, "error": f"session_b: {b_res.get('error')}"}
+
+    ta = a_res["trajectory"]
+    tb = b_res["trajectory"]
+    sa, sb = ta.get("session") or {}, tb.get("session") or {}
+    tla, tlb = ta.get("timeline") or {}, tb.get("timeline") or {}
+    ba, bb = ta.get("bundle") or {}, tb.get("bundle") or {}
+
+    files_a = {k for k in ("master_mp4", "demo_mp4", "demo_gif", "contact_sheet_png", "captions_srt", "readme_snippet_md") if ba.get(k)}
+    files_b = {k for k in ("master_mp4", "demo_mp4", "demo_gif", "contact_sheet_png", "captions_srt", "readme_snippet_md") if bb.get(k)}
+
+    steps_a = ta.get("steps") or []
+    steps_b = tb.get("steps") or []
+    return {
+        "ok": True,
+        "session_a": sa.get("session_id"),
+        "session_b": sb.get("session_id"),
+        "summary": {
+            "duration_delta_sec": round(float(tlb.get("duration_sec") or 0.0) - float(tla.get("duration_sec") or 0.0), 3),
+            "frames_delta": int(sb.get("frames_captured") or 0) - int(sa.get("frames_captured") or 0),
+            "unique_frames_delta": int(sb.get("unique_frames") or 0) - int(sa.get("unique_frames") or 0),
+            "steps_delta": len(steps_b) - len(steps_a),
+            "keyframes_delta": len(tb.get("keyframes") or []) - len(ta.get("keyframes") or []),
+            "resolution_a": f"{tla.get('frame_w', 0)}x{tla.get('frame_h', 0)}",
+            "resolution_b": f"{tlb.get('frame_w', 0)}x{tlb.get('frame_h', 0)}",
+            "bundle_added": sorted(files_b - files_a),
+            "bundle_removed": sorted(files_a - files_b),
+        },
+        "a": {"session": sa, "timeline": tla, "steps_count": len(steps_a), "keyframes_count": len(ta.get("keyframes") or [])},
+        "b": {"session": sb, "timeline": tlb, "steps_count": len(steps_b), "keyframes_count": len(tb.get("keyframes") or [])},
+    }
+
+
+def prepare_douyin_delivery(
+    video_path: str | Path,
+    *,
+    dry_run: bool = True,
+    yes: bool = False,
+    title: str | None = None,
+) -> dict[str, Any]:
+    """Guarded Douyin preset handoff to optional douyin-open-cli (defaults to dry-run, requires --yes)."""
+    p = Path(str(video_path)).expanduser()
+    cli = detect_douyin_cli()
+    if not p.is_file():
+        return {"ok": False, "error": f"video_not_found: {p}", "cli": cli}
+
+    probe = ffprobe_info(p)
+    issues = check_preset(probe, get_preset("douyin"))
+    planned_cmd = [cli.get("douyin_open_cli") or "douyin-open-cli", "video", "create", "--file", str(p)]
+    if title:
+        planned_cmd.extend(["--title", str(title)])
+
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "requires_yes": True,
+            "compliant": len(issues) == 0,
+            "issues": issues,
+            "probe": probe,
+            "cli": cli,
+            "planned_cmd": planned_cmd,
+            "note": "Preview only. Pass --no-dry-run --yes to confirm explicit human authorization; never auto-publishes without consent.",
+        }
+    if not yes:
+        return {
+            "ok": False,
+            "error": "human_authorization_required: pass --yes explicitly to authorize external douyin-open-cli handoff",
+            "compliant": len(issues) == 0,
+            "issues": issues,
+            "cli": cli,
+            "planned_cmd": planned_cmd,
+        }
+    if not cli.get("douyin_open_cli"):
+        return {
+            "ok": False,
+            "error": "douyin_open_cli_not_found: install douyin-open-cli before live handoff",
+            "cli": cli,
+            "planned_cmd": planned_cmd,
+        }
+    if issues:
+        return {
+            "ok": False,
+            "error": f"douyin_preset_noncompliant: {'; '.join(issues)}",
+            "issues": issues,
+            "probe": probe,
+            "planned_cmd": planned_cmd,
+        }
+    try:
+        proc = subprocess.run(
+            planned_cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return {
+            "ok": proc.returncode == 0,
+            "returncode": proc.returncode,
+            "stdout": (proc.stdout or "")[-2000:],
+            "stderr": (proc.stderr or "")[-2000:],
+            "planned_cmd": planned_cmd,
+        }
+    except OSError as exc:
+        return {"ok": False, "error": f"douyin_cli_spawn_failed: {exc}", "planned_cmd": planned_cmd}
 
 
 def export_session(
@@ -774,6 +1073,8 @@ def _finish_with_ffmpeg(
     outputs["readme_snippet"] = str(write_readme_snippet(session_dir, gif_info, mp4_info, keyframes))
     outputs["keyframes_count"] = len(keyframes)
     state["timing_ms"] = timing
+    traj_path = write_trajectory(session_dir, state=state, cap=cap, outputs=outputs)
+    outputs["trajectory"] = str(traj_path)
     return outputs
 
 
@@ -814,12 +1115,15 @@ def _legacy_capture(
     state.update(frames_captured=captured, unique_frames=len(frames), elapsed_sec=round(time.monotonic() - t0, 1))
     gif_info = export_gif(frames, session_dir / "demo.gif") if frames else {"ok": False, "error": "no_frames"}
     keyframes = _read_keyframes_jsonl(session_dir)
-    return {
+    outputs = {
         "gif": gif_info,
         "mp4": {"ok": False, "skipped": True, "reason": "ffmpeg_not_found"},
         "readme_snippet": str(write_readme_snippet(session_dir, gif_info, None, keyframes)),
         "keyframes_count": len(keyframes),
     }
+    traj_path = write_trajectory(session_dir, state=state, outputs=outputs)
+    outputs["trajectory"] = str(traj_path)
+    return outputs
 
 
 def run_worker_loop(
@@ -869,6 +1173,7 @@ def run_worker_loop(
         state["status"] = "completed"
         state["finished_at"] = _utc_now()
         _write_json(state_path, state)
+        write_trajectory(session_dir, state=state, outputs=outputs)
         return state
     except Exception as exc:
         state["status"] = "error"

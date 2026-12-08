@@ -205,10 +205,27 @@ def _list_names(ffmpeg: str, flag: str) -> set[str]:
     return names
 
 
+def detect_douyin_cli() -> dict[str, Any]:
+    """Non-blocking probe for optional external douyin-open-cli / @open-dy/interest-card-cli."""
+    douyin_bin = shutil.which("douyin-open-cli")
+    card_bin = shutil.which("interest-card-cli")
+    return {
+        "douyin_open_cli": douyin_bin,
+        "interest_card_cli": card_bin,
+        "available": bool(douyin_bin or card_bin),
+        "packages": ["douyin-open-cli", "@open-dy/interest-card-cli"],
+    }
+
+
 def doctor() -> dict[str, Any]:
     """Report what the media engine can do on this machine and how to fix what is missing."""
     ff = find_ffmpeg()
-    report: dict[str, Any] = {"ffmpeg": ff, "ffprobe": find_ffprobe(ff), "fixes": []}
+    report: dict[str, Any] = {
+        "ffmpeg": ff,
+        "ffprobe": find_ffprobe(ff),
+        "fixes": [],
+        "integrations": {"douyin_open_cli": detect_douyin_cli()},
+    }
     if not ff:
         report["ok"] = False
         report["fixes"].append(

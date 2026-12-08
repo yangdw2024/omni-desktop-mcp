@@ -1,23 +1,63 @@
 ---
 name: omni-desktop-control
 slug: omni-desktop-control
-version: 0.5.0
-displayName: Omni Desktop Control (Windows MCP)
-summary: "Industrial Windows desktop GUI automation via Omni-Desktop-MCP: fast COM UIA diffs, PrintWindow background capture, dual RapidOCR+WinRT OCR, OpenCV icon template matching, SoM grid, wait_until_stable, Macro v2 conditional playbooks, CF_HDROP rich clipboard, HTTP Bearer auth, and JSONL audit logs."
-description: "Industrial desktop GUI automation through the Omni-Desktop-MCP server (desktop_observe, desktop_act, desktop_status). Use when you must operate or inspect a native desktop application that has no CLI, API, or dedicated skill, using COM UIA trees, PrintWindow capture, dual OCR, OpenCV icon templates, SoM grid, Macro v2 playbooks, and rich clipboard."
-tags: [desktop-automation, computer-use, mcp, windows, uiautomation, ocr, macros, vision]
+version: 0.6.0
+displayName: Omni Desktop Control (Windows MCP + Agent CLI)
+summary: "Industrial Windows desktop GUI automation & Demo Studio via Omni-Desktop-MCP: Agent-first `omni-desktop --json` CLI & stateful REPL (0 MCP schema tax), fast COM UIA diffs, PrintWindow background capture, Preview Protocol (`trajectory.json`), dual RapidOCR+WinRT OCR, OpenCV icon templates, SoM grid, Macro v2 playbooks, CF_HDROP rich clipboard, HTTP Bearer auth, and JSONL audit logs."
+description: "Industrial desktop GUI automation through the zero-schema-tax `omni-desktop` CLI (`--json` / REPL) or the Omni-Desktop-MCP server (`desktop_observe`, `desktop_act`, `desktop_status`). Use when you must operate, inspect, or record a native desktop application that has no dedicated API, using COM UIA trees, PrintWindow capture, Preview Protocol trajectories, dual OCR, OpenCV icon templates, SoM grid, Macro v2 playbooks, and rich clipboard."
+tags: [desktop-automation, computer-use, cli, mcp, windows, uiautomation, ocr, macros, vision]
 license: MIT
 homepage: https://github.com/yangdw2024/omni-desktop-mcp
 ---
 
-# Omni-Desktop Control (v0.4)
+# Omni-Desktop Control (v0.6.0)
 
-## Setup (if `desktop_observe` is not yet registered)
+## Zero-Schema-Tax Agent-First CLI (`omni-desktop`)
 
-Install the backing MCP server from PyPI (Windows 10/11, Python 3.10+):
+When running from a terminal agent (Codex, Claude Code, Gemini CLI, DSH shell) without loading MCP schemas, call `omni-desktop` directly with `--json`:
 
 ```powershell
-pip install omni-desktop-mcp           # core (zero-dependency WinRT OCR)
+# Inspect environment, FFmpeg, OCR, and optional douyin-open-cli integration
+omni-desktop doctor --json
+
+# List visible windows and inspect a background window (0 focus steal)
+omni-desktop windows --json
+omni-desktop observe --mode hybrid --window "Origin" --grid --out-image preview.png --json
+
+# Dry-run safety validation before live UI actions
+omni-desktop act click --window "Notepad" --target "grid:C4" --dry-run --json
+omni-desktop act find_and_act --window "Origin" --query "Export" --sub-action click --observe-after diff --json
+
+# Stateful REPL with persistent window context (`bind` / `unbind` / `context`)
+omni-desktop
+```
+
+Every `--json` command emits pure UTF-8 JSON to `stdout` (`{"ok": true, "data": ...}` or `{"ok": false, "error": {"code", "message", "hint"}}`) and routes diagnostics strictly to `stderr`.
+
+### Demo Studio & Preview Protocol (`trajectory.json`)
+
+```powershell
+# Producer: record a window session and export presets + trajectory.json + contact_sheet.png
+omni-desktop record start --window "Code" --fps 15 --format both --presets github-gif --json
+omni-desktop record caption "Step 1: Open panel" --json
+omni-desktop record keyframe --label main_ui --caption --json
+omni-desktop record stop --json
+
+# Consumer: decoupled inspection & regression diffing across sessions
+omni-desktop media latest --json
+omni-desktop media inspect path\to\session_dir --json
+omni-desktop media diff path\to\session_a path\to\session_b --json
+
+# Optional guarded Douyin 9:16 preset preview (defaults to --dry-run; requires explicit --no-dry-run --yes)
+omni-desktop media export --preset douyin --session-dir path\to\session_dir --deliver-douyin --json
+```
+
+## MCP Setup (if `desktop_observe` is not yet registered)
+
+Install from PyPI (Windows 10/11, Python 3.10+):
+
+```powershell
+pip install omni-desktop-mcp           # core (zero-dependency WinRT OCR + omni-desktop CLI)
 pip install "omni-desktop-mcp[full]"   # recommended: adds RapidOCR + OpenCV template matching
 omni-desktop-mcp-install               # dry-run preview of detected clients
 omni-desktop-mcp-install --apply       # registers with Antigravity / Codex / Trae CN (creates .bak backups)
@@ -46,10 +86,7 @@ Before clicking pixels, check whether the target application has a scriptable in
 4. **Macro v2 Playbooks (conditions, retries, error tolerance)**:
    - Steps inside `macro_save` / `batch` support `condition` (`exists_window`, `exists_query`, `not_exists_query`), `retries` + `retry_delay_ms`, and `on_error: "stop" | "continue"`, plus `{{var}}` placeholders and `dry_run=true`.
    - Record live flows via `macro_record_start` → actions → `macro_record_stop` (transient refs auto-generalize to semantic `find_and_act`).
-5. **Demo Studio (window-scoped GIF/MP4 + keyframe PNGs for GitHub READMEs)**:
-   - Start background window recording (0 focus steal, static-frame dedup): `desktop_act(action="record_start", window="...", fps=6, max_width=1280, record_format="both", output_dir="docs/screenshots")`
-   - Save keyframe screenshots during a walkthrough: `desktop_act(action="record_keyframe", window="...", label="01_main_ui", caption=true)`
-   - Stop & export GIF + MP4 (when `ffmpeg` is on PATH) + `README_SNIPPET.md`: `desktop_act(action="record_stop")`; list past runs via `desktop_status(command="recordings")`.
-6. **Audit & safety**:
-   - Inspect recent operations and metrics via `desktop_status(command="audit")` (rotating JSONL under `~/.omni-desktop/audit/actions.jsonl`; typed text is length-masked, never logged raw).
+5. **Audit & safety**:
+   - Inspect recent operations and metrics via `desktop_status(command="audit")` or `omni-desktop status audit --json`.
    - Dangerous hotkeys (`Ctrl+Alt+Del`, `Win+L`, `Shift+Del`, `Alt+F4`) and closing protected windows remain blocked unless `allow_dangerous=true` is explicitly authorized. Holding `Esc` aborts between steps.
+   - External `douyin-open-cli` handoff is strictly opt-in (`--dry-run` by default; requires explicit `--no-dry-run --yes`, never auto-publishes).

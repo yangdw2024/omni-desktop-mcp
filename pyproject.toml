@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omni-desktop-mcp"
-version = "0.5.0"
+version = "0.6.0"
 description = "Industrial desktop automation MCP server: COM UIA CacheRequest diffs, PrintWindow background capture, dual RapidOCR+WinRT OCR, OpenCV template matching, SoM grid, Macro v2 playbooks, rich clipboard, HTTP Bearer auth, and JSONL audit logs. Windows is supported; macOS/Linux are experimental stubs."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -58,6 +58,7 @@ Homepage = "https://github.com/yangdw2024/omni-desktop-mcp"
 Issues = "https://github.com/yangdw2024/omni-desktop-mcp/issues"
 
 [project.scripts]
+omni-desktop = "omni_desktop_mcp.cli:main"
 omni-desktop-mcp = "omni_desktop_mcp.server:main"
 omni-desktop-mcp-install = "omni_desktop_mcp.install_clients:main"
 

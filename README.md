@@ -12,7 +12,7 @@
 > | macOS | Experimental stub only | Window listing & `screencapture` only; input actions return `unsupported_on_current_host`. Not tested on macOS hardware. |
 > | Linux | Experimental stub only | Basic `wmctrl`/`xdotool` wrapper; not tested on a Linux desktop. |
 
-![Omni-Desktop-MCP v0.5.0 Sidecar & Demo Studio v2 (Synthetic Virtual Cursor + Click Ripples)](docs/media/demo.gif)
+![Omni-Desktop-MCP v0.6.0 Sidecar & Demo Studio v2 (Synthetic Virtual Cursor + Click Ripples)](docs/media/demo.gif)
 
 ![Background UIA Operation Demo (0 focus steal)](assets/demo-background-op.gif)
 
@@ -46,7 +46,8 @@ python benchmarks/generate_assets.py
 
 ## Core Capabilities
 
-- **3 Stable Tools (KV-Cache Friendly)**: `desktop_observe`, `desktop_act`, `desktop_status`.
+- **3 Stable Tools (KV-Cache Friendly)** + **Zero-Schema-Tax `omni-desktop` CLI**: `desktop_observe`, `desktop_act`, `desktop_status`, plus first-class `omni-desktop --json` CLI & stateful REPL (`windows`, `observe`, `act`, `record`, `media`, `doctor`, `ghost-cursor`).
+- **Preview Protocol (`trajectory.json`)**: Producer (`record`) and Consumer (`media inspect / diff / latest`) decoupling with step-to-frame mapping, `contact_sheet.png`, and `ffprobe` metadata.
 - **Fast COM UIA + Incremental Tree Diffs**: Single-RPC `IUIAutomation.FindAllBuildCache` on a dedicated STA thread (with BFS fallback) + `diff=true` returning only `+` / `~` / `-` changes.
 - **Background `PrintWindow` Capture (Zero Focus Steal)**: Reads obscured Windows apps without bringing them to the foreground, with automatic scaling correction for DPI-unaware windows under >100% Windows scaling and black-frame screen fallback.
 - **Adaptive Dual-Engine OCR + Frame-Hash Micro-Cache**: Offline **RapidOCR** (`pip install "omni-desktop-mcp[full]"`) with zero-dependency **WinRT OCR** (`zh-Hans-CN` + `en-US`) fallback.
