@@ -8,6 +8,9 @@ import os
 import secrets
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlparse
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 
 
 def parse_allow_ips(raw: str | None) -> list[ipaddress._BaseNetwork]:
@@ -38,6 +41,8 @@ def resolve_http_auth_config(
 
     generated = False
     if no_auth:
+        if (host or "").strip().lower() not in _LOOPBACK_HOSTS:
+            raise ValueError(f"Refusing to disable HTTP auth (--no-auth) on non-loopback host {host!r}. Bind to 127.0.0.1 or use Bearer auth.")
         effective_token = None
     elif effective_token is None:
         effective_token = secrets.token_urlsafe(24)
@@ -70,6 +75,19 @@ class HttpAuthPolicy:
         except ValueError:
             return False
         return any(addr in net for net in self.allow_networks)
+
+    def is_origin_allowed(self, origin_header: str | None) -> bool:
+        if not origin_header:
+            return True
+        try:
+            parsed = urlparse(origin_header.strip())
+        except Exception:
+            return False
+        if parsed.scheme not in ("http", "https"):
+            return False
+        h = (parsed.hostname or "").strip().lower()
+        allowed = {"127.0.0.1", "localhost", "::1", self.bind_host.strip().lower().strip("[]")}
+        return bool(h) and h in allowed
 
     def check_token(self, auth_header: str | None) -> bool:
         if not self.require_auth or self.token is None:
@@ -107,6 +125,11 @@ def wrap_asgi_with_auth(app: Any, policy: HttpAuthPolicy, audit_logger: Any | No
             return
 
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        if not policy.is_origin_allowed(headers.get("origin")):
+            if audit_logger is not None:
+                audit_logger.record(tool="http_auth", action="origin_check", ok=False, error_code="forbidden_origin", client_ip=client_ip)
+            await _send_json_error(send, 403, "Forbidden: cross-origin request rejected.")
+            return
         auth_val = headers.get("authorization")
         if not policy.check_token(auth_val):
             if audit_logger is not None:

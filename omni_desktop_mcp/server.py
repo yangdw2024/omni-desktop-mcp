@@ -1962,7 +1962,7 @@ def run_http_server(
     policy = resolve_http_auth_config(host=host, token=token, allow_ips=allow_ips, no_auth=no_auth)
 
     starlette_app = srv.streamable_http_app(streamable_http_path="/mcp", host=host)
-    asgi_app = wrap_asgi_with_auth(starlette_app, policy, audit_logger=ctrl.audit) if (policy.require_auth or policy.allow_networks) else starlette_app
+    asgi_app = wrap_asgi_with_auth(starlette_app, policy, audit_logger=ctrl.audit)
 
     if policy.require_auth:
         origin_msg = "auto-generated ephemeral token" if policy.token_generated else "configured token"

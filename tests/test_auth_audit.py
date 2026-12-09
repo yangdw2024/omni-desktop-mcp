@@ -77,3 +77,25 @@ def test_audit_logger_masks_text_and_rotates(tmp_path):
     assert "text_chars" in raw
     obj = json.loads(raw.splitlines()[-1])
     assert obj["action"] == "type" and obj["ok"] is True
+
+import pytest
+
+def test_no_auth_refuses_non_loopback_and_blocks_cross_origin(tmp_path):
+    with pytest.raises(ValueError, match="non-loopback"):
+        resolve_http_auth_config(host="0.0.0.0", no_auth=True)
+    policy = resolve_http_auth_config(host="127.0.0.1", no_auth=True)
+    assert policy.is_origin_allowed(None)
+    assert policy.is_origin_allowed("http://127.0.0.1:8765")
+    assert not policy.is_origin_allowed("https://evil.com")
+    async def ok_app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+    wrapped = wrap_asgi_with_auth(ok_app, policy, audit_logger=AuditLogger(directory=tmp_path))
+    sent = []
+    async def run_one():
+        scope = {"type": "http", "client": ("127.0.0.1", 50000), "headers": [(b"origin", b"https://evil.com")]}
+        async def recv(): return {"type": "http.request", "body": b""}
+        async def snd(m): sent.append(m)
+        await wrapped(scope, recv, snd)
+    asyncio.run(run_one())
+    assert sent[0]["status"] == 403

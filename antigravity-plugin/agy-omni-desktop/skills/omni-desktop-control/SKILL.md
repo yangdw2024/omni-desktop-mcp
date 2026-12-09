@@ -1,7 +1,7 @@
 ---
 name: omni-desktop-control
 slug: omni-desktop-control
-version: 0.6.0
+version: 0.6.1
 displayName: Omni Desktop Control (Windows MCP + Agent CLI)
 summary: "Industrial Windows desktop GUI automation & Demo Studio via Omni-Desktop-MCP: Agent-first `omni-desktop --json` CLI & stateful REPL (0 MCP schema tax), fast COM UIA diffs, PrintWindow background capture, Preview Protocol (`trajectory.json`), dual RapidOCR+WinRT OCR, OpenCV icon templates, SoM grid, Macro v2 playbooks, CF_HDROP rich clipboard, HTTP Bearer auth, and JSONL audit logs."
 description: "Industrial desktop GUI automation through the zero-schema-tax `omni-desktop` CLI (`--json` / REPL) or the Omni-Desktop-MCP server (`desktop_observe`, `desktop_act`, `desktop_status`). Use when you must operate, inspect, or record a native desktop application that has no dedicated API, using COM UIA trees, PrintWindow capture, Preview Protocol trajectories, dual OCR, OpenCV icon templates, SoM grid, Macro v2 playbooks, and rich clipboard."
@@ -10,7 +10,7 @@ license: MIT
 homepage: https://github.com/yangdw2024/omni-desktop-mcp
 ---
 
-# Omni-Desktop Control (v0.6.0)
+# Omni-Desktop Control (v0.6.1)
 
 ## Zero-Schema-Tax Agent-First CLI (`omni-desktop`)
 
