@@ -1,5 +1,6 @@
 """Unit tests for HTTP Bearer Auth middleware, CIDR IP allowlist, and rotating JSONL AuditLogger."""
 
+import pytest
 from __future__ import annotations
 
 import asyncio
@@ -78,7 +79,6 @@ def test_audit_logger_masks_text_and_rotates(tmp_path):
     obj = json.loads(raw.splitlines()[-1])
     assert obj["action"] == "type" and obj["ok"] is True
 
-import pytest
 
 def test_no_auth_refuses_non_loopback_and_blocks_cross_origin(tmp_path):
     with pytest.raises(ValueError, match="non-loopback"):
