@@ -1,7 +1,8 @@
 """Unit tests for HTTP Bearer Auth middleware, CIDR IP allowlist, and rotating JSONL AuditLogger."""
 
-import pytest
 from __future__ import annotations
+
+import pytest
 
 import asyncio
 import json
