@@ -1,6 +1,7 @@
 # Omni-Desktop-MCP
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24932744.svg)](https://doi.org/10.5281/zenodo.24932744)
+[![Release](https://img.shields.io/github/v/release/yangdw2024/omni-desktop-mcp?style=flat-square&color=2563eb&label=Release)](https://github.com/yangdw2024/omni-desktop-mcp/releases) [![CI](https://img.shields.io/github/actions/workflow/status/yangdw2024/omni-desktop-mcp/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/yangdw2024/omni-desktop-mcp/actions/workflows/ci.yml) [![Website](https://img.shields.io/badge/Website-Live_Portal-2563eb?style=flat-square&logo=githubpages&logoColor=white)](https://yangdw2024.github.io/omni-desktop-mcp/) [![License](https://img.shields.io/github/license/yangdw2024/omni-desktop-mcp?style=flat-square)](LICENSE) [![Platform](https://img.shields.io/badge/platform-Windows_(macOS/Linux_exp.)-475569?style=flat-square)](https://yangdw2024.github.io/omni-desktop-mcp/) [![MCP](https://img.shields.io/badge/MCP-Compatible-10b981?style=flat-square)](glama.json)
 
 **Windows-first desktop automation MCP server** — built around **COM UIA Tree Diffs**, **Background `PrintWindow` Capture**, **Dual Adaptive OCR (RapidOCR + WinRT)**, and **Hardened Safety Guardrails**, exposed through **three stable tools** (`desktop_observe`, `desktop_act`, `desktop_status`) to keep prompt KV caches intact across **DeepSeek Harness (DSH)**, **Antigravity (`agy`)**, **Codex**, **Trae CN**, and **Doubao**.
 
@@ -134,3 +135,10 @@ pytest -v                         # full 21 tests (includes live interactive des
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+---
+
+## Governance & Resources
+
+- **Interactive Website**: [https://yangdw2024.github.io/omni-desktop-mcp/](https://yangdw2024.github.io/omni-desktop-mcp/)
+- **Trust & Policies**: [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Changelog](CHANGELOG.md)
