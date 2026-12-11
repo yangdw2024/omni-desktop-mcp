@@ -7,3 +7,4 @@
 *.md text eol=lf
 *.py text eol=lf
 *.svg text eol=lf
+docs/** linguist-vendored
