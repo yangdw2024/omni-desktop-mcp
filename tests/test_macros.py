@@ -53,14 +53,16 @@ def test_recorder_generalizes_refs_to_find_and_act():
     steps = rec.stop()
 
     assert len(steps) == 2
-    assert steps[0] == {
+    assert {k: v for k, v in steps[0].items() if k != "anchors"} == {
         "action": "find_and_act",
         "sub_action": "click",
         "query": "Export",
         "control_type": "Button",
         "window": "Origin64.exe",
     }
-    assert steps[1] == {
+    assert steps[0]["anchors"]["uia"]["name"] == "Export"
+    assert "rel_pos" in steps[0]["anchors"]
+    assert {k: v for k, v in steps[1].items() if k != "anchors"} == {
         "action": "find_and_act",
         "sub_action": "type",
         "query": "ApplyAction",
@@ -68,6 +70,7 @@ def test_recorder_generalizes_refs_to_find_and_act():
         "text": "hello",
         "clear_first": True,
     }
+    assert steps[1]["anchors"]["ocr"]["text"] == "ApplyAction"
 
 
 def test_macro_run_dry_run_and_safety_guard(tmp_path):

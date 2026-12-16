@@ -216,6 +216,7 @@ export function createSidecarHtml() {
       <span class="pill err" id="recTopPill" style="display:none;"><span class="rec-dot"></span><span id="recTopText">REC</span></span>
     </div>
     <div class="top-actions">
+      <button class="sm" id="btnHudOverlay" title="切换零常驻鼠标穿透 HUD 状态浮层（空闲 0% CPU）">HUD: 关</button>
       <button class="sm" id="btnGhostCursor" title="切换桌面半透明 AI 幽灵光标（不抢鼠标焦点）">幽灵光标: 关</button>
       <button class="sm" id="btnLang">EN / 中文</button>
       <button class="sm" id="btnRefreshAll" data-i18n="refresh">刷新</button>
@@ -375,6 +376,20 @@ export function createSidecarHtml() {
     <section class="panel" id="panel-macros">
       <div class="card">
         <div class="between">
+          <strong>Audit-to-Macro 一键编译 (v0.7)</strong>
+          <span class="pill info">多锚点自愈</span>
+        </div>
+        <div class="muted">将最近成功执行的审计轨迹自动去重、参数化并编译为带 UIA/OCR/相对坐标多锚点的 Macro v2 剧本。</div>
+        <div class="row">
+          <input type="text" id="inpCompileName" placeholder="新剧本名称 (如 nightly_export)" />
+          <input type="text" id="inpCompileWindow" placeholder="限定窗口关键字 (可选)" />
+          <button class="sm" id="btnCompilePreview">预演编译</button>
+          <button class="primary sm" id="btnCompileSave">编译并保存</button>
+        </div>
+        <pre id="compilePreviewPre" class="code" style="display:none;"></pre>
+      </div>
+      <div class="card">
+        <div class="between">
           <strong data-i18n="macroTitle">已保存的 Macro v2 剧本</strong>
           <button class="sm" id="btnLoadMacros" data-i18n="reloadMacros">刷新剧本</button>
         </div>
@@ -422,7 +437,23 @@ export function createSidecarHtml() {
         <div id="auditList" class="el-list" style="max-height:280px;"></div>
       </div>
       <div class="card">
-        <strong data-i18n="policyTitle">安全护栏策略</strong>
+        <div class="between">
+          <strong data-i18n="policyTitle">安全护栏策略 (Policy Gate)</strong>
+          <div class="row">
+            <button class="sm" id="btnPolicyReset">恢复默认</button>
+            <button class="primary sm" id="btnPolicySave">保存策略</button>
+          </div>
+        </div>
+        <div class="row" style="gap:12px;">
+          <label class="row muted" style="gap:4px;cursor:pointer;">
+            <input type="checkbox" id="chkPolicyConfirmText" />
+            <span>文本输入/剪贴板写入需确认 (confirm_text_input)</span>
+          </label>
+        </div>
+        <div class="grid2">
+          <label class="row"><span class="muted">拦截进程</span><input type="text" id="inpPolicyBlockedProc" placeholder="逗号分隔, 如 bank.exe,wallet.exe" /></label>
+          <label class="row"><span class="muted">敏感按钮词</span><input type="text" id="inpPolicyKeywords" placeholder="Delete,Pay,Confirm,删除,支付,确认..." /></label>
+        </div>
         <pre id="policyPre" class="code"></pre>
       </div>
     </section>
@@ -608,9 +639,89 @@ export function createSidecarHtml() {
       }
       syncRecordingBadge(rec);
       syncGhostButton(Boolean(data.health?.ghost_cursor));
+      syncHudButton(Boolean(data.health?.hud_overlay));
+      syncPolicyEditor(data.policy?.user_policy || null);
     } catch (err) {
       pill.className = 'pill err';
       pill.textContent = err.message || 'Offline';
+    }
+  }
+
+  function syncHudButton(on) {
+    const btn = document.getElementById('btnHudOverlay');
+    if (!btn) return;
+    btn.textContent = 'HUD: ' + (on ? (lang === 'en' ? 'ON' : '开') : (lang === 'en' ? 'OFF' : '关'));
+    btn.className = on ? 'primary sm' : 'sm';
+  }
+
+  async function toggleHudOverlay() {
+    try {
+      const res = await apiPost('/api/hud', { state: 'toggle' });
+      if (res.ok) {
+        syncHudButton(Boolean(res.hud_overlay));
+        showBanner('HUD Overlay: ' + (res.hud_overlay ? 'ON (zero idle CPU)' : 'OFF'), 'ok');
+      }
+    } catch (err) {
+      showBanner('HUD error: ' + err.message, 'err');
+    }
+  }
+
+  function syncPolicyEditor(up) {
+    if (!up) return;
+    const chk = document.getElementById('chkPolicyConfirmText');
+    const bp = document.getElementById('inpPolicyBlockedProc');
+    const kw = document.getElementById('inpPolicyKeywords');
+    if (chk) chk.checked = Boolean(up.confirm_text_input);
+    if (bp) bp.value = Array.isArray(up.blocked_processes) ? up.blocked_processes.join(', ') : '';
+    if (kw) kw.value = Array.isArray(up.sensitive_button_keywords) ? up.sensitive_button_keywords.join(', ') : '';
+  }
+
+  async function savePolicyConfig(reset = false) {
+    try {
+      const payload = reset ? { reset: true } : {
+        policy: {
+          confirm_text_input: document.getElementById('chkPolicyConfirmText').checked,
+          blocked_processes: document.getElementById('inpPolicyBlockedProc').value.split(',').map(s => s.trim()).filter(Boolean),
+          sensitive_button_keywords: document.getElementById('inpPolicyKeywords').value.split(',').map(s => s.trim()).filter(Boolean),
+        },
+      };
+      const res = await apiPost('/api/policy/set', payload);
+      if (res.ok) {
+        syncPolicyEditor(res.policy);
+        showBanner(reset ? 'Policy Gate reset to defaults.' : 'Policy Gate saved to ~/.omni-desktop/policy.json.', 'ok');
+        await loadHealth();
+      } else {
+        showBanner('Policy save failed: ' + (res.error || 'unknown'), 'err');
+      }
+    } catch (err) {
+      showBanner('Policy error: ' + err.message, 'err');
+    }
+  }
+
+  async function compileMacroFromAudit(dryRun) {
+    const name = document.getElementById('inpCompileName').value.trim();
+    const win = document.getElementById('inpCompileWindow').value.trim();
+    if (!dryRun && !name) {
+      showBanner('请输入新剧本名称 (字母/数字/下划线/短横线)', 'err');
+      return;
+    }
+    try {
+      const res = await apiPost('/api/macro/compile', { name: name || undefined, window: win || undefined, limit: 40, dryRun });
+      const pre = document.getElementById('compilePreviewPre');
+      if (!res.ok) {
+        showBanner('Compile failed: ' + (res.error || 'no replayable entries'), 'err');
+        return;
+      }
+      showBanner(res.result?.message || 'Compiled macro.', 'ok');
+      if (dryRun && res.result?.details?.steps) {
+        pre.style.display = 'block';
+        pre.textContent = res.result.details.steps;
+      } else {
+        pre.style.display = 'none';
+        await loadMacros();
+      }
+    } catch (err) {
+      showBanner('Compile error: ' + err.message, 'err');
     }
   }
 
@@ -1082,9 +1193,11 @@ export function createSidecarHtml() {
     }
     box.innerHTML = rows.map(r => {
       const badge = r.ok ? '<span class="pill ok">OK</span>' : '<span class="pill err">' + esc(r.error_code || 'ERR') + '</span>';
+      const extraBadges = (r.dry_run ? ' <span class="pill info">DRY-RUN</span>' : '')
+        + (r.healed_via ? ' <span class="pill warn">HEALED:' + esc(r.healed_via) + '</span>' : '');
       const detail = [r.window, r.target, r.delivery && r.delivery !== 'none' ? r.delivery : '', r.text_chars ? ('chars=' + r.text_chars) : ''].filter(Boolean).join(' · ');
       return '<div class="el-item">'
-        + '<div style="min-width:0;flex:1;">' + badge + ' <span class="mono">' + esc(r.tool + '.' + r.action) + '</span> '
+        + '<div style="min-width:0;flex:1;">' + badge + extraBadges + ' <span class="mono">' + esc(r.tool + '.' + r.action) + '</span> '
         + '<span class="muted">' + esc(detail) + '</span></div>'
         + '<span class="muted mono">' + esc(r.duration_ms ? r.duration_ms + 'ms' : '') + '</span>'
         + '</div>';
@@ -1158,7 +1271,12 @@ export function createSidecarHtml() {
   document.querySelectorAll('.tab').forEach(btn => {
     btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
   });
+  document.getElementById('btnHudOverlay').addEventListener('click', () => void toggleHudOverlay());
   document.getElementById('btnGhostCursor').addEventListener('click', () => void toggleGhostCursor());
+  document.getElementById('btnCompilePreview').addEventListener('click', () => void compileMacroFromAudit(true));
+  document.getElementById('btnCompileSave').addEventListener('click', () => void compileMacroFromAudit(false));
+  document.getElementById('btnPolicySave').addEventListener('click', () => void savePolicyConfig(false));
+  document.getElementById('btnPolicyReset').addEventListener('click', () => void savePolicyConfig(true));
   document.getElementById('ffmpegPill').addEventListener('click', () => void runMediaDoctor());
   document.getElementById('btnLang').addEventListener('click', () => { lang = lang === 'zh' ? 'en' : 'zh'; applyLang(); });
   document.getElementById('btnRefreshAll').addEventListener('click', () => { void loadHealth(); void loadAudit(); void loadMacros(); void refreshRecordings(); });

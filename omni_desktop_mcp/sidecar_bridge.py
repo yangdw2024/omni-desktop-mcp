@@ -9,8 +9,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from omni_desktop_mcp.ghost_cursor import get_ghost_cursor_enabled, set_ghost_cursor_enabled
+from omni_desktop_mcp.ghost_cursor import (
+    get_ghost_cursor_enabled,
+    get_hud_enabled,
+    set_ghost_cursor_enabled,
+    set_hud_enabled,
+)
 from omni_desktop_mcp.macros import validate_macro_name
+from omni_desktop_mcp.safety import UserPolicyConfig, load_user_policy, save_user_policy
 from omni_desktop_mcp.media.ffmpeg_tools import doctor as media_doctor
 from omni_desktop_mcp.media.presets import PRESETS
 from omni_desktop_mcp.models import ElementNode, OcrItem, WindowInfo
@@ -223,6 +229,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_mdel = sub.add_parser("macro-delete", help="Delete a saved Macro v2 playbook.")
     p_mdel.add_argument("--name", required=True, help="Macro playbook name.")
 
+    p_mcomp = sub.add_parser("macro-compile", help="Compile recent audit entries into a Macro v2 playbook.")
+    p_mcomp.add_argument("--name", default=None, help="Macro name (omit or pass --dry-run to preview).")
+    p_mcomp.add_argument("--window", default=None, help="Optional window filter.")
+    p_mcomp.add_argument("--limit", type=int, default=40)
+    p_mcomp.add_argument("--dry-run", action="store_true")
+    p_mcomp.add_argument("--no-parameterize", dest="parameterize", action="store_false")
+    p_mcomp.set_defaults(parameterize=True)
+
+    p_hud = sub.add_parser("hud-overlay", help="Get or set the zero-idle click-through HUD toggle.")
+    p_hud.add_argument("--state", choices=["status", "on", "off", "toggle"], default="status")
+
+    sub.add_parser("policy-get", help="Return editable user Policy Gate config.")
+    p_pset = sub.add_parser("policy-set", help="Save editable user Policy Gate config.")
+    p_pset.add_argument("--policy-json", default="{}", help="JSON object matching UserPolicyConfig fields.")
+    p_pset.add_argument("--reset", action="store_true")
+
     p_rstart = sub.add_parser("record-start", help="Start background Demo Studio window recording.")
     p_rstart.add_argument("--window", default=None)
     p_rstart.add_argument("--handle", type=int, default=None)
@@ -270,6 +292,30 @@ def run_cli(argv: list[str] | None = None, controller: OmniDesktopController | N
         if args.state == "toggle":
             return set_ghost_cursor_enabled(not get_ghost_cursor_enabled())
         return {"ok": True, "ghost_cursor": get_ghost_cursor_enabled()}
+    if args.command == "hud-overlay":
+        if args.state == "on":
+            return set_hud_enabled(True)
+        if args.state == "off":
+            return set_hud_enabled(False)
+        if args.state == "toggle":
+            return set_hud_enabled(not get_hud_enabled())
+        return {"ok": True, "hud_overlay": get_hud_enabled()}
+    if args.command == "policy-get":
+        cfg = load_user_policy()
+        return {"ok": True, "policy": cfg.to_dict()}
+    if args.command == "policy-set":
+        if args.reset:
+            cfg = UserPolicyConfig()
+        else:
+            try:
+                parsed = json.loads(args.policy_json or "{}")
+            except json.JSONDecodeError as exc:
+                return {"ok": False, "error": f"invalid_policy_json: {exc}"}
+            if not isinstance(parsed, dict):
+                return {"ok": False, "error": "invalid_policy_json: must be a JSON object"}
+            cfg = UserPolicyConfig.from_dict(parsed)
+        saved = save_user_policy(cfg)
+        return {"ok": True, "path": str(saved), "policy": cfg.to_dict()}
     if args.command == "media-doctor":
         rep = media_doctor()
         rep["presets"] = {k: p.description for k, p in PRESETS.items()}
@@ -320,6 +366,27 @@ def run_cli(argv: list[str] | None = None, controller: OmniDesktopController | N
         return _cmd_macro_run(ctrl, args)
     if args.command == "macro-delete":
         return _cmd_macro_delete(ctrl, args)
+    if args.command == "macro-compile":
+        clean_name = validate_macro_name(args.name) if args.name else None
+        res = ctrl.act(
+            action="macro_compile",
+            macro_name=clean_name,
+            window=args.window,
+            audit_limit=args.limit,
+            parameterize=args.parameterize,
+            dry_run=args.dry_run,
+        )
+        return {
+            "ok": res.ok,
+            "result": {
+                "ok": res.ok,
+                "action": res.action,
+                "message": res.message,
+                "error_code": res.error_code,
+                "details": res.details,
+            },
+            "error": None if res.ok else (res.message or res.error_code or "macro_compile failed"),
+        }
     return {"ok": False, "error": f"Unknown command: {args.command}"}
 
 

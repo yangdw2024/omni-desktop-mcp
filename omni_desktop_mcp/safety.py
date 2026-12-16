@@ -1,10 +1,109 @@
-"""Safety guardrails: dangerous hotkey/process blocking, sliding-window rate limiting, 5s repeat suppression, and emergency stop."""
+"""Safety guardrails: dangerous hotkey/process blocking, user Policy Gate, sliding-window rate limiting, 5s repeat suppression, and emergency stop."""
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+DEFAULT_SENSITIVE_BUTTON_KEYWORDS: tuple[str, ...] = (
+    "彻底删除",
+    "清空回收站",
+    "格式化",
+    "确认转账",
+    "确认支付",
+    "立即转账",
+    "delete permanently",
+    "empty recycle bin",
+    "format drive",
+    "confirm transfer",
+    "wire transfer",
+)
+
+
+def default_policy_path() -> Path:
+    env = os.environ.get("OMNI_DESKTOP_POLICY_PATH", "").strip()
+    if env:
+        return Path(env)
+    return Path.home() / ".omni-desktop" / "policy.json"
+
+
+@dataclass
+class UserPolicyConfig:
+    """User-customizable Policy Gate loaded from ~/.omni-desktop/policy.json."""
+
+    sensitive_button_keywords: list[str] = field(default_factory=lambda: list(DEFAULT_SENSITIVE_BUTTON_KEYWORDS))
+    blocked_processes: list[str] = field(default_factory=list)
+    allowed_processes: list[str] = field(default_factory=list)
+    require_confirm_text_processes: list[str] = field(default_factory=list)
+    confirm_text_input: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": 1,
+            "sensitive_button_keywords": list(self.sensitive_button_keywords),
+            "blocked_processes": list(self.blocked_processes),
+            "allowed_processes": list(self.allowed_processes),
+            "require_confirm_text_processes": list(self.require_confirm_text_processes),
+            "confirm_text_input": bool(self.confirm_text_input),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> UserPolicyConfig:
+        def _clean_list(key: str, default: list[str]) -> list[str]:
+            val = data.get(key)
+            if not isinstance(val, list):
+                return list(default)
+            return [str(x).strip() for x in val if str(x).strip()]
+
+        return cls(
+            sensitive_button_keywords=_clean_list("sensitive_button_keywords", list(DEFAULT_SENSITIVE_BUTTON_KEYWORDS)),
+            blocked_processes=_clean_list("blocked_processes", []),
+            allowed_processes=_clean_list("allowed_processes", []),
+            require_confirm_text_processes=_clean_list("require_confirm_text_processes", []),
+            confirm_text_input=bool(data.get("confirm_text_input", False)),
+        )
+
+
+def load_user_policy(path: Path | None = None) -> UserPolicyConfig:
+    target = path or default_policy_path()
+    if not target.is_file():
+        return UserPolicyConfig()
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return UserPolicyConfig.from_dict(raw)
+    except Exception:
+        pass
+    return UserPolicyConfig()
+
+
+def save_user_policy(patch: UserPolicyConfig | dict[str, Any], path: Path | None = None) -> Path:
+    target = path or default_policy_path()
+    if isinstance(patch, UserPolicyConfig):
+        normalized = patch.to_dict()
+    else:
+        current = load_user_policy(target).to_dict()
+        for key in (
+            "sensitive_button_keywords",
+            "blocked_processes",
+            "allowed_processes",
+            "require_confirm_text_processes",
+        ):
+            if key in patch and isinstance(patch[key], list):
+                current[key] = [str(x).strip() for x in patch[key] if str(x).strip()]
+        if "confirm_text_input" in patch:
+            current["confirm_text_input"] = bool(patch["confirm_text_input"])
+        normalized = UserPolicyConfig.from_dict(current).to_dict()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(normalized, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(target)
+    return target
 
 
 DANGEROUS_HOTKEYS: set[frozenset[str]] = {
@@ -109,6 +208,7 @@ PASSIVE_OR_META_ACTIONS: set[str] = {
     "macro_save",
     "macro_delete",
     "macro_run",
+    "macro_compile",
     "batch",
     "record_start",
     "record_keyframe",
@@ -116,6 +216,7 @@ PASSIVE_OR_META_ACTIONS: set[str] = {
     "record_stop",
     "media_export",
     "ghost_cursor",
+    "hud_overlay",
 }
 
 
@@ -157,9 +258,78 @@ class SafetyGuard:
     repeat_window_sec: float = 5.0
     rate_limit_max_actions: int = 30
     rate_limit_window_sec: float = 10.0
+    policy_path: Path | None = None
     _recent: list[GuardRecord] = field(default_factory=list)
     _action_timestamps: list[float] = field(default_factory=list)
     _last_observed_snapshot_id: str | None = None
+    _cached_policy: UserPolicyConfig | None = None
+    _cached_policy_mtime: float | None = None
+    _cached_policy_checked: float = 0.0
+
+    def get_user_policy(self) -> UserPolicyConfig:
+        target = self.policy_path or default_policy_path()
+        now = time.monotonic()
+        if self._cached_policy is not None and (now - self._cached_policy_checked) < 0.5:
+            return self._cached_policy
+        try:
+            mtime = target.stat().st_mtime if target.is_file() else None
+        except OSError:
+            mtime = None
+        if self._cached_policy is None or mtime != self._cached_policy_mtime:
+            self._cached_policy = load_user_policy(target)
+            self._cached_policy_mtime = mtime
+        self._cached_policy_checked = now
+        return self._cached_policy
+
+    def invalidate_policy_cache(self) -> None:
+        self._cached_policy = None
+        self._cached_policy_mtime = None
+        self._cached_policy_checked = 0.0
+
+    def check_target_label(
+        self, label: str | None, action: str, allow_dangerous: bool = False
+    ) -> str | None:
+        """Block clicks/invokes on buttons whose label matches user-configured sensitive keywords."""
+        if allow_dangerous or not label:
+            return None
+        if action not in {"click", "double_click", "right_click", "find_and_act"}:
+            return None
+        policy = self.get_user_policy()
+        hay = label.strip().lower()
+        for kw in policy.sensitive_button_keywords:
+            if kw and kw.lower() in hay:
+                return (
+                    f"blocked_sensitive_target: target '{label[:80]}' matched sensitive keyword '{kw}' in Policy Gate. "
+                    "Pass allow_dangerous=true only after explicit user confirmation."
+                )
+        return None
+
+    def check_process_policy(
+        self, process_name: str | None, action: str = "act", allow_dangerous: bool = False
+    ) -> str | None:
+        """Enforce user-configured process denylist, allowlist, and text-input confirmation rules."""
+        if allow_dangerous or not process_name:
+            return None
+        policy = self.get_user_policy()
+        proc_l = process_name.strip().lower()
+        for blocked in policy.blocked_processes:
+            if blocked and blocked.lower() in proc_l:
+                return (
+                    f"blocked_policy_process: process '{process_name}' is blocked by user Policy Gate ('{blocked}'). "
+                    "Pass allow_dangerous=true only if explicitly confirmed by the user."
+                )
+        if policy.allowed_processes and not any(a and a.lower() in proc_l for a in policy.allowed_processes):
+            return (
+                f"blocked_policy_process: process '{process_name}' is not in user Policy Gate allowed_processes."
+            )
+        if action in {"type", "clipboard"}:
+            for gated in policy.require_confirm_text_processes:
+                if gated and gated.lower() in proc_l:
+                    return (
+                        f"blocked_policy_text_input: text/clipboard input to '{process_name}' requires explicit confirmation "
+                        "(matched require_confirm_text_processes). Pass allow_dangerous=true if confirmed."
+                    )
+        return None
 
     def notify_observation(self, snapshot_id: str, changed: bool = True) -> None:
         if changed:
@@ -272,6 +442,7 @@ class SafetyGuard:
         self._action_timestamps.clear()
 
     def describe_policy(self) -> dict[str, object]:
+        user_pol = self.get_user_policy()
         return {
             "repeat_window_sec": self.repeat_window_sec,
             "rate_limit_max_actions": self.rate_limit_max_actions,
@@ -281,5 +452,7 @@ class SafetyGuard:
             "blocked_launch_commands": sorted(DANGEROUS_LAUNCH_COMMANDS),
             "protected_processes": list(PROTECTED_PROCESS_KEYWORDS),
             "protected_interaction_surfaces": list(PROTECTED_INTERACTION_KEYWORDS),
+            "user_policy_path": str(self.policy_path or default_policy_path()),
+            "user_policy": user_pol.to_dict(),
             "emergency_stop": "Hold ESC during action dispatch to abort immediately (no global mouse hook, immune to zero-delta WM_MOUSEMOVE lockups).",
         }

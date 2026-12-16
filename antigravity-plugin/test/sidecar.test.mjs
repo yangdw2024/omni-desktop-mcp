@@ -249,6 +249,10 @@ test('HTTP server enforces POST-only and X-Sidecar-Token auth against SidecarApp
       macros: () => listMacros({ macroDir: tmp }),
       macroRun: async () => ({ ok: true }),
       macroDelete: async () => ({ ok: true }),
+      macroCompile: async () => ({ ok: true, result: { ok: true, message: 'compiled' } }),
+      hudOverlay: async () => ({ ok: true, hud_overlay: false }),
+      policyGet: async () => ({ ok: true, policy: {} }),
+      policySet: async () => ({ ok: true, policy: {} }),
       audit: limit => readAuditLog({ auditDir: tmp, limit }),
     },
   });
@@ -283,6 +287,17 @@ test('HTTP server enforces POST-only and X-Sidecar-Token auth against SidecarApp
 
   const getRecStatus = await fetch(`${base}/api/record/status`);
   assert.equal(getRecStatus.status, 405);
+
+  for (const route of ['/api/hud', '/api/macro/compile', '/api/policy/get', '/api/policy/set']) {
+    const getRes = await fetch(`${base}${route}`);
+    assert.equal(getRes.status, 405, `GET ${route} must fail closed with 405`);
+    const postRes = await fetch(`${base}${route}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': token },
+      body: '{}',
+    });
+    assert.equal(postRes.status, 200, `POST ${route} with valid token should succeed`);
+  }
 });
 
 test('Demo Studio recording validators and asset read sandbox work safely', () => {

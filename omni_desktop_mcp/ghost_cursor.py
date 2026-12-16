@@ -21,7 +21,7 @@ from PIL import Image, ImageDraw
 
 from omni_desktop_mcp.media.overlay import ACCENT, CLICK_KINDS, RIGHT_ACCENT, cursor_sprite
 
-_settings_cache: dict[str, Any] = {"mtime": None, "enabled": False, "checked": 0.0}
+_settings_cache: dict[str, Any] = {"mtime": None, "enabled": False, "hud_enabled": False, "checked": 0.0}
 _cache_lock = threading.Lock()
 
 
@@ -33,6 +33,33 @@ def settings_path(base_dir: Path | None = None) -> Path:
     return root / "settings.json"
 
 
+def _read_settings_flags(base_dir: Path | None = None) -> tuple[bool, bool]:
+    path = settings_path(base_dir)
+    now = time.monotonic()
+    with _cache_lock:
+        if base_dir is None and now - _settings_cache["checked"] < 0.5:
+            return bool(_settings_cache["enabled"]), bool(_settings_cache["hud_enabled"])
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        mtime = None
+    ghost_on = False
+    hud_on = False
+    if mtime is not None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                ghost_on = bool(data.get("ghost_cursor", False))
+                hud_on = bool(data.get("hud_overlay", False))
+        except Exception:
+            ghost_on = False
+            hud_on = False
+    if base_dir is None:
+        with _cache_lock:
+            _settings_cache.update(mtime=mtime, enabled=ghost_on, hud_enabled=hud_on, checked=now)
+    return ghost_on, hud_on
+
+
 def get_ghost_cursor_enabled(base_dir: Path | None = None) -> bool:
     """Read the persisted ghost_cursor preference (cached for 0.5 s by file mtime)."""
     env_override = os.environ.get("OMNI_DESKTOP_GHOST_CURSOR", "").strip().lower()
@@ -40,28 +67,44 @@ def get_ghost_cursor_enabled(base_dir: Path | None = None) -> bool:
         return True
     if env_override in {"0", "false", "off", "no"}:
         return False
+    ghost_on, _ = _read_settings_flags(base_dir)
+    return ghost_on
+
+
+def get_hud_enabled(base_dir: Path | None = None) -> bool:
+    """Read the persisted hud_overlay preference (default False, 0 idle CPU)."""
+    env_override = os.environ.get("OMNI_DESKTOP_HUD", "").strip().lower()
+    if env_override in {"1", "true", "on", "yes"}:
+        return True
+    if env_override in {"0", "false", "off", "no"}:
+        return False
+    _, hud_on = _read_settings_flags(base_dir)
+    return hud_on
+
+
+def set_hud_enabled(enabled: bool, base_dir: Path | None = None) -> dict[str, Any]:
     path = settings_path(base_dir)
-    now = time.monotonic()
-    with _cache_lock:
-        if base_dir is None and now - _settings_cache["checked"] < 0.5:
-            return bool(_settings_cache["enabled"])
-    try:
-        st = path.stat()
-        mtime = st.st_mtime
-    except OSError:
-        mtime = None
-    enabled = False
-    if mtime is not None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data: dict[str, Any] = {}
+    if path.is_file():
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                enabled = bool(data.get("ghost_cursor", False))
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
         except Exception:
-            enabled = False
+            data = {}
+    data["hud_overlay"] = bool(enabled)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
     if base_dir is None:
         with _cache_lock:
-            _settings_cache.update(mtime=mtime, enabled=enabled, checked=now)
-    return enabled
+            _settings_cache.update(
+                mtime=path.stat().st_mtime,
+                hud_enabled=bool(enabled),
+                checked=time.monotonic(),
+            )
+    return {"ok": True, "hud_overlay": bool(enabled), "settings_path": str(path)}
 
 
 def set_ghost_cursor_enabled(enabled: bool, base_dir: Path | None = None) -> dict[str, Any]:
@@ -310,6 +353,20 @@ def _stop_overlay() -> None:
             _overlay_singleton = None
 
 
+def render_dry_run_frame(size: int = 96) -> Image.Image:
+    """Render a translucent click-through target crosshair frame for dry_run=True visual preview."""
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+    pad = 10
+    color = (52, 211, 153, 220)
+    fill = (52, 211, 153, 45)
+    draw.rounded_rectangle([pad, pad, size - pad, size - pad], radius=10, fill=fill, outline=color, width=3)
+    cx = cy = size // 2
+    draw.line([(cx - 12, cy), (cx + 12, cy)], fill=color, width=2)
+    draw.line([(cx, cy - 12), (cx, cy + 12)], fill=color, width=2)
+    return canvas
+
+
 def notify_ghost_cursor(event: dict[str, Any]) -> None:
     """Push an action event to the live ghost cursor overlay if enabled."""
     if not get_ghost_cursor_enabled():
@@ -321,3 +378,14 @@ def notify_ghost_cursor(event: dict[str, Any]) -> None:
         if _overlay_singleton is None:
             _overlay_singleton = _Win32GhostOverlay()
         _overlay_singleton.push(event)
+
+
+def notify_dry_run_preview(x: int | float, y: int | float, label: str = "") -> None:
+    """Flash a non-interactive target preview at (x, y) when ghost_cursor or hud_overlay is enabled."""
+    if not (get_ghost_cursor_enabled() or get_hud_enabled()):
+        return
+    global _overlay_singleton
+    with _overlay_lock:
+        if _overlay_singleton is None:
+            _overlay_singleton = _Win32GhostOverlay()
+        _overlay_singleton.push({"kind": "click", "x": float(x), "y": float(y), "dry_run": True, "label": label})

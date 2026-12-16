@@ -338,6 +338,34 @@ export function createBridge({ pluginDir = DEFAULT_PLUGIN_DIR, env = process.env
       const clean = validateMacroName(name);
       return run(['macro-delete', '--name', clean], 15_000);
     },
+    macroCompile: (params = {}) => {
+      const args = ['macro-compile'];
+      const rawName = typeof params?.name === 'string' ? params.name.trim() : '';
+      if (rawName) args.push('--name', validateMacroName(rawName));
+      const win = typeof params?.window === 'string' ? params.window.trim().slice(0, 200) : '';
+      if (win) args.push('--window', win);
+      const rawLimit = Number(params?.limit ?? 40);
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.round(rawLimit))) : 40;
+      args.push('--limit', String(limit));
+      if (params?.dryRun === true || params?.dry_run === true) args.push('--dry-run');
+      if (params?.parameterize === false) args.push('--no-parameterize');
+      return run(args, 20_000);
+    },
+    hudOverlay: state => {
+      const s = typeof state === 'string' && GHOST_STATES.has(state.trim().toLowerCase()) ? state.trim().toLowerCase() : 'status';
+      return run(['hud-overlay', '--state', s], 10_000);
+    },
+    policyGet: () => run(['policy-get'], 10_000),
+    policySet: (params = {}) => {
+      const args = ['policy-set'];
+      if (params?.reset === true) {
+        args.push('--reset');
+      } else {
+        const policyObj = params?.policy && typeof params.policy === 'object' ? params.policy : params;
+        args.push('--policy-json', JSON.stringify(policyObj || {}));
+      }
+      return run(args, 10_000);
+    },
     audit: limit => readAuditLog({ auditDir: getAuditDir(env), limit }),
     recordStart: params => {
       const clean = validateRecordStartParams(params);

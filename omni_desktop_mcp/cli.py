@@ -12,7 +12,13 @@ from pathlib import Path
 from typing import Any
 
 from omni_desktop_mcp import __version__
-from omni_desktop_mcp.ghost_cursor import get_ghost_cursor_enabled, set_ghost_cursor_enabled
+from omni_desktop_mcp.ghost_cursor import (
+    get_ghost_cursor_enabled,
+    get_hud_enabled,
+    set_ghost_cursor_enabled,
+    set_hud_enabled,
+)
+from omni_desktop_mcp.safety import UserPolicyConfig, load_user_policy, save_user_policy
 from omni_desktop_mcp.media.ffmpeg_tools import doctor as media_doctor
 from omni_desktop_mcp.media.presets import PRESETS
 from omni_desktop_mcp.recorder import (
@@ -197,6 +203,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_act.add_argument("--observe-after", choices=["none", "diff", "tree", "ocr", "hybrid", "screenshot"], default="none")
     p_act.add_argument("--allow-dangerous", action="store_true")
     p_act.add_argument("--dry-run", action="store_true", help="Validate guardrails & target without mutating OS state.")
+    p_act.add_argument("--verify-after", action="store_true", help="Capture lightweight pre/post frame hash to verify UI changed.")
+    p_act.add_argument("--start-step", type=int, default=0, help="Resume macro_run starting from this 0-based step index.")
+    p_act.add_argument("--audit-limit", type=int, default=40, help="Max recent audit entries for macro_compile.")
+    p_act.add_argument("--no-parameterize", dest="parameterize", action="store_false", help="Disable variable parameterization during macro_compile.")
+    p_act.set_defaults(parameterize=True)
 
     # status & doctor
     p_status = sub.add_parser("status", parents=[common], help="Inspect health, policy, macros, recordings, or audit log.")
@@ -212,6 +223,34 @@ def build_parser() -> argparse.ArgumentParser:
     # ghost-cursor
     p_gc = sub.add_parser("ghost-cursor", parents=[common], help="Get or set the live Ghost Cursor overlay.")
     p_gc.add_argument("state", nargs="?", choices=["status", "on", "off", "toggle"], default="status")
+
+    # hud
+    p_hud = sub.add_parser("hud", parents=[common], help="Get or set the zero-idle click-through HUD overlay.")
+    p_hud.add_argument("state", nargs="?", choices=["status", "on", "off", "toggle"], default="status")
+
+    # macro
+    p_macro = sub.add_parser("macro", parents=[common], help="Macro v2 listing and Audit-to-Macro compiler.")
+    macro_sub = p_macro.add_subparsers(dest="macro_cmd", required=True)
+    macro_sub.add_parser("list", parents=[common], help="List saved Macro v2 playbooks.")
+    p_mcomp = macro_sub.add_parser("compile", parents=[common], help="Compile recent replayable audit entries into a Macro v2 playbook.")
+    p_mcomp.add_argument("--name", default=None, help="Macro name to save (omit or pass --dry-run for preview only).")
+    p_mcomp.add_argument("--window", default=None, help="Filter audit entries by window substring.")
+    p_mcomp.add_argument("--limit", type=int, default=40, help="Max recent audit entries to inspect.")
+    p_mcomp.add_argument("--description", default="", help="Optional description for the compiled macro.")
+    p_mcomp.add_argument("--no-parameterize", dest="parameterize", action="store_false")
+    p_mcomp.set_defaults(parameterize=True)
+    p_mcomp.add_argument("--dry-run", action="store_true", help="Preview compiled steps without saving.")
+
+    # policy
+    p_pol = sub.add_parser("policy", parents=[common], help="Inspect or configure Policy Gate (~/.omni-desktop/policy.json).")
+    pol_sub = p_pol.add_subparsers(dest="policy_cmd", required=True)
+    pol_sub.add_parser("show", parents=[common], help="Show active Policy Gate configuration.")
+    p_pset = pol_sub.add_parser("set", parents=[common], help="Update Policy Gate configuration.")
+    p_pset.add_argument("--confirm-text-input", choices=["true", "false"], default=None)
+    p_pset.add_argument("--blocked-processes", default=None, help="Comma-separated process names to block (empty string clears).")
+    p_pset.add_argument("--allowed-processes", default=None, help="Comma-separated process allowlist (empty string clears).")
+    p_pset.add_argument("--sensitive-keywords", default=None, help="Comma-separated sensitive button keywords.")
+    p_pset.add_argument("--reset", action="store_true", help="Reset Policy Gate to factory defaults.")
 
     # media
     p_media = sub.add_parser("media", parents=[common], help="Demo Studio media inspection, presets, diff, and export.")
@@ -299,6 +338,7 @@ def _dispatch(args: argparse.Namespace, ctrl: OmniDesktopController | None = Non
             "media": rep,
             "safety": health.get("safety"),
             "ghost_cursor": health.get("ghost_cursor"),
+            "hud_overlay": health.get("hud_overlay"),
         })
 
     if cmd == "ghost-cursor":
@@ -312,6 +352,58 @@ def _dispatch(args: argparse.Namespace, ctrl: OmniDesktopController | None = Non
         else:
             res = {"ok": True, "ghost_cursor": get_ghost_cursor_enabled()}
         return 0, _ok_envelope(res)
+
+    if cmd == "hud":
+        st = args.state
+        if st == "on":
+            res = set_hud_enabled(True)
+        elif st == "off":
+            res = set_hud_enabled(False)
+        elif st == "toggle":
+            res = set_hud_enabled(not get_hud_enabled())
+        else:
+            res = {"ok": True, "hud_overlay": get_hud_enabled()}
+        return 0, _ok_envelope(res)
+
+    if cmd == "macro":
+        c = ctrl or OmniDesktopController()
+        if args.macro_cmd == "list":
+            return 0, _ok_envelope({"macros": c.macros.list_macros(), "macro_dir": str(c.macros.directory)})
+        if args.macro_cmd == "compile":
+            res = c.act(
+                action="macro_compile",
+                macro_name=args.name,
+                macro_description=args.description,
+                window=args.window,
+                audit_limit=args.limit,
+                parameterize=args.parameterize,
+                dry_run=args.dry_run,
+            )
+            if not res.ok:
+                return 1, _err_envelope(res.error_code or "compile_failed", res.message, "Perform actions first so actions.jsonl has replayable steps.")
+            return 0, _ok_envelope({"message": res.message, "details": res.details})
+
+    if cmd == "policy":
+        if args.policy_cmd == "show":
+            cfg = load_user_policy()
+            return 0, _ok_envelope(cfg.to_dict())
+        if args.policy_cmd == "set":
+            if args.reset:
+                cfg = UserPolicyConfig()
+            else:
+                cfg = load_user_policy()
+                if args.confirm_text_input is not None:
+                    cfg.confirm_text_input = args.confirm_text_input == "true"
+                if args.blocked_processes is not None:
+                    cfg.blocked_processes = [s.strip() for s in args.blocked_processes.split(",") if s.strip()]
+                if args.allowed_processes is not None:
+                    cfg.allowed_processes = [s.strip() for s in args.allowed_processes.split(",") if s.strip()]
+                if args.sensitive_keywords is not None:
+                    cfg.sensitive_button_keywords = [s.strip() for s in args.sensitive_keywords.split(",") if s.strip()]
+            saved_path = save_user_policy(cfg)
+            if ctrl is not None:
+                ctrl.guard.invalidate_policy_cache()
+            return 0, _ok_envelope({"path": str(saved_path), "policy": cfg.to_dict()})
 
     if cmd == "status":
         c = ctrl or OmniDesktopController()
@@ -394,7 +486,7 @@ def _dispatch(args: argparse.Namespace, ctrl: OmniDesktopController | None = Non
         steps_list = json.loads(args.steps_json) if args.steps_json else None
         vars_dict = json.loads(args.vars_json) if args.vars_json else None
 
-        if args.dry_run and args.action != "macro_run":
+        if args.dry_run and args.action not in {"macro_run", "macro_compile"}:
             reason: str | None = None
             if args.action == "press_key" and args.key:
                 reason = c.guard.check_key(args.key, allow_dangerous=args.allow_dangerous)
@@ -453,6 +545,10 @@ def _dispatch(args: argparse.Namespace, ctrl: OmniDesktopController | None = Non
             macro_name=args.macro_name,
             vars=vars_dict,
             dry_run=args.dry_run,
+            start_step=args.start_step,
+            verify_after=args.verify_after,
+            audit_limit=args.audit_limit,
+            parameterize=args.parameterize,
         )
         if not res.ok:
             return 1, _err_envelope(res.error_code or "action_failed", res.message, "Check window/target or run 'omni-desktop status policy --json'.")

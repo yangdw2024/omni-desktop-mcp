@@ -67,6 +67,10 @@ class AuditLogger:
         duration_ms: float | None = None,
         text_chars: int | None = None,
         client_ip: str | None = None,
+        replay_step: dict[str, Any] | None = None,
+        dry_run: bool = False,
+        healed_via: str | None = None,
+        ui_changed: bool | None = None,
     ) -> None:
         entry: dict[str, Any] = {
             "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -87,6 +91,19 @@ class AuditLogger:
             entry["text_chars"] = text_chars
         if client_ip:
             entry["client_ip"] = client_ip
+        if dry_run:
+            entry["dry_run"] = True
+        if healed_via:
+            entry["healed_via"] = healed_via
+        if ui_changed is not None:
+            entry["ui_changed"] = bool(ui_changed)
+        if isinstance(replay_step, dict) and replay_step:
+            # Privacy safeguard: never persist raw typed text in actions.jsonl
+            safe_step = dict(replay_step)
+            if "text" in safe_step:
+                safe_step.pop("text", None)
+                safe_step["has_text_input"] = True
+            entry["replay_step"] = safe_step
 
         line = json.dumps(entry, ensure_ascii=False) + "\n"
         with self._lock:
@@ -121,3 +138,34 @@ class AuditLogger:
             "error_count": err_cnt,
             "recent": parsed[-limit:],
         }
+
+    def query_replayable(
+        self,
+        *,
+        limit: int = 40,
+        window: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return recent successful non-dry-run audit entries that contain a sanitized replay_step."""
+        if not self._file.is_file():
+            return []
+        win_filter = (window or "").strip().lower()
+        lines = self._file.read_text(encoding="utf-8", errors="replace").splitlines()
+        out: list[dict[str, Any]] = []
+        for raw in lines:
+            if not raw.strip():
+                continue
+            try:
+                obj = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not obj.get("ok") or obj.get("dry_run"):
+                continue
+            step = obj.get("replay_step")
+            if not isinstance(step, dict) or not step.get("action"):
+                continue
+            if win_filter:
+                step_win = str(step.get("window") or obj.get("window") or "").lower()
+                if win_filter not in step_win:
+                    continue
+            out.append(obj)
+        return out[-max(1, limit) :]

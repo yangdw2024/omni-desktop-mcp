@@ -6,6 +6,7 @@ import ctypes
 import ctypes.wintypes as wt
 import io
 import struct
+import time
 from pathlib import Path
 
 from PIL import Image
@@ -18,6 +19,17 @@ def _ensure_windows() -> None:
 
     if sys.platform != "win32":
         raise RuntimeError("Rich clipboard operations are currently implemented for Windows.")
+
+
+def _open_clipboard_with_retry(win32clipboard, retries: int = 12, delay_sec: float = 0.025) -> None:
+    for attempt in range(retries):
+        try:
+            win32clipboard.OpenClipboard()
+            return
+        except Exception:
+            if attempt + 1 >= retries:
+                raise
+            time.sleep(delay_sec)
 
 
 def clipboard_op(
@@ -33,7 +45,7 @@ def clipboard_op(
     kind = (op or "").strip().lower()
 
     if kind == "get_text":
-        win32clipboard.OpenClipboard()
+        _open_clipboard_with_retry(win32clipboard)
         try:
             if win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
                 val = str(win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT) or "")
@@ -51,7 +63,7 @@ def clipboard_op(
     if kind == "set_text":
         if text is None:
             return ActionResult(ok=False, action="clipboard", error_code="invalid_args", message="Provide 'text' for clipboard set_text.")
-        win32clipboard.OpenClipboard()
+        _open_clipboard_with_retry(win32clipboard)
         try:
             win32clipboard.EmptyClipboard()
             win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, text)
@@ -60,7 +72,7 @@ def clipboard_op(
         return ActionResult(ok=True, action="clipboard", delivery_used="background", message=f"Copied {len(text)} chars to clipboard.")
 
     if kind == "get_files":
-        win32clipboard.OpenClipboard()
+        _open_clipboard_with_retry(win32clipboard)
         try:
             if win32clipboard.IsClipboardFormatAvailable(win32con.CF_HDROP):
                 items = list(win32clipboard.GetClipboardData(win32con.CF_HDROP) or ())

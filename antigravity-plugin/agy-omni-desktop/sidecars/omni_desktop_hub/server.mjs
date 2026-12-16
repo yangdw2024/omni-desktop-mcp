@@ -103,6 +103,10 @@ export async function startServer({
   registerPostOnly('/api/macros', () => activeBridge.macros());
   registerPostOnly('/api/macro/run', data => activeBridge.macroRun(validateMacroRunParams(data)));
   registerPostOnly('/api/macro/delete', data => activeBridge.macroDelete(validateMacroName(data?.name)));
+  registerPostOnly('/api/macro/compile', data => activeBridge.macroCompile(data));
+  registerPostOnly('/api/hud', data => activeBridge.hudOverlay(data?.state));
+  registerPostOnly('/api/policy/get', () => activeBridge.policyGet());
+  registerPostOnly('/api/policy/set', data => activeBridge.policySet(data));
   registerPostOnly('/api/audit', data => activeBridge.audit(data?.limit));
   registerPostOnly('/api/record/start', data => activeBridge.recordStart(validateRecordStartParams(data)));
   registerPostOnly('/api/record/keyframe', data => activeBridge.recordKeyframe(validateKeyframeParams(data)));

@@ -21,7 +21,14 @@ from mcp.server.mcpserver import MCPServer
 from omni_desktop_mcp import __version__
 from omni_desktop_mcp.action_events import emit_action_event
 from omni_desktop_mcp.audit import AuditLogger
-from omni_desktop_mcp.ghost_cursor import get_ghost_cursor_enabled, notify_ghost_cursor, set_ghost_cursor_enabled
+from omni_desktop_mcp.ghost_cursor import (
+    get_ghost_cursor_enabled,
+    get_hud_enabled,
+    notify_dry_run_preview,
+    notify_ghost_cursor,
+    set_ghost_cursor_enabled,
+    set_hud_enabled,
+)
 from omni_desktop_mcp.auth import resolve_http_auth_config, wrap_asgi_with_auth
 from omni_desktop_mcp.backends import create_backend
 from omni_desktop_mcp.backends.base import DesktopBackend
@@ -35,7 +42,7 @@ from omni_desktop_mcp.backends.vision import (
     resolve_template_path,
     save_template_crop,
 )
-from omni_desktop_mcp.macros import MacroRecorder, MacroStore, render_steps
+from omni_desktop_mcp.macros import MacroRecorder, MacroStore, compile_macro_from_audit, render_steps
 from omni_desktop_mcp.models import ActionResult, ElementNode, OcrItem, Rect, Snapshot, WindowInfo
 from omni_desktop_mcp.media.ffmpeg_tools import doctor as media_doctor
 from omni_desktop_mcp.media.presets import PRESETS
@@ -500,15 +507,26 @@ class OmniDesktopController:
         template_path: str | None = None,
         threshold: float = 0.82,
         allow_dangerous: bool = False,
+        anchors: dict[str, Any] | None = None,
+        dry_run: bool = False,
+        verify_after: bool = False,
     ) -> tuple[ActionResult, WindowInfo | None, ElementNode | None, OcrItem | None]:
+        anchors_dict = anchors if isinstance(anchors, dict) else {}
+        uia_anchor = anchors_dict.get("uia") if isinstance(anchors_dict.get("uia"), dict) else {}
+        ocr_anchor = anchors_dict.get("ocr") if isinstance(anchors_dict.get("ocr"), dict) else {}
+        anchor_template = anchors_dict.get("template_path") if isinstance(anchors_dict.get("template_path"), str) else None
+        rel_anchor = anchors_dict.get("rel_pos") if isinstance(anchors_dict.get("rel_pos"), dict) else None
+
         needle = (query or "").strip()
-        if not needle and not template_path:
+        if not needle:
+            needle = str(uia_anchor.get("name") or uia_anchor.get("automation_id") or ocr_anchor.get("text") or "").strip()
+        if not needle and not template_path and not anchor_template and not rel_anchor:
             return (
                 ActionResult(
                     ok=False,
                     action="find_and_act",
                     error_code="invalid_args",
-                    message="Provide 'query' or 'template_path' for find_and_act.",
+                    message="Provide 'query', 'template_path', or 'anchors' for find_and_act.",
                 ),
                 None,
                 None,
@@ -533,14 +551,24 @@ class OmniDesktopController:
                 None,
                 None,
             )
+        pol_proc_err = self.guard.check_process_policy(win.process_name, allow_dangerous=allow_dangerous)
+        if pol_proc_err:
+            return (
+                ActionResult(ok=False, action="find_and_act", error_code="blocked_policy_process", message=pol_proc_err),
+                win,
+                None,
+                None,
+            )
 
         chosen_el: ElementNode | None = None
         chosen_ocr: OcrItem | None = None
         chosen_tmpl: dict[str, Any] | None = None
+        chosen_rel_pt: tuple[int, int] | None = None
         total_matches = 0
         matched_via = ""
+        healed_via: str | None = None
 
-        # 0. Template matching path if template_path is supplied
+        # 0. Explicit template matching path if template_path is supplied directly
         if template_path:
             try:
                 tpath = resolve_template_path(template_path, template_dir=self.template_dir)
@@ -563,11 +591,11 @@ class OmniDesktopController:
         # 1. UIA + OCR query lookup
         if chosen_tmpl is None and needle:
             snap = self.store.latest_for_handle(win.handle)
-            if snap is None or (time.monotonic() - snap.created_at) > 3.0:
+            if snap is None or not snap.elements or (time.monotonic() - snap.created_at) > 3.0:
                 self.observe(mode="tree", window=win.handle)
                 snap = self.store.latest_for_handle(win.handle)
 
-            ct_filter = (control_type or "").strip().lower()
+            ct_filter = (control_type or str(uia_anchor.get("control_type") or "")).strip().lower()
             uia_matches: list[tuple[int, ElementNode]] = []
             if snap is not None:
                 for el in snap.elements.values():
@@ -584,12 +612,13 @@ class OmniDesktopController:
                 chosen_el = uia_matches[idx][1]
                 matched_via = "uia"
             else:
+                ocr_needle = str(ocr_anchor.get("text") or needle).strip()
                 self.observe(mode="ocr", window=win.handle, ocr_engine=ocr_engine, background_capture=True)
                 snap_ocr = self.store.latest_for_handle(win.handle)
                 ocr_matches: list[tuple[int, OcrItem]] = []
                 if snap_ocr is not None:
                     for item in snap_ocr.ocr_items.values():
-                        score = _match_score(needle, item.text)
+                        score = _match_score(ocr_needle, item.text)
                         if score > 0:
                             ocr_matches.append((score, item))
                 ocr_matches.sort(key=lambda pair: (-pair[0], pair[1].rect.y, pair[1].rect.x))
@@ -598,9 +627,49 @@ class OmniDesktopController:
                     idx = max(0, min(match_index, total_matches - 1))
                     chosen_ocr = ocr_matches[idx][1]
                     matched_via = "ocr"
+                    if uia_anchor:
+                        healed_via = "ocr"
 
-        if chosen_el is None and chosen_ocr is None and chosen_tmpl is None:
-            desc = template_path or needle
+        # 2. Self-healing Tier 3: multi-anchor template fallback
+        if chosen_el is None and chosen_ocr is None and chosen_tmpl is None and anchor_template:
+            try:
+                tpath = resolve_template_path(anchor_template, template_dir=self.template_dir)
+                tmpl_img = Image.open(tpath)
+                img, origin = self.backend.capture_image(window=win, background_capture=True)
+                hits = match_template_multiscale(img, origin, tmpl_img, threshold=threshold)
+                if hits:
+                    total_matches = len(hits)
+                    idx = max(0, min(match_index, total_matches - 1))
+                    chosen_tmpl = hits[idx]
+                    matched_via = "template"
+                    healed_via = "template"
+            except Exception:
+                pass
+
+        # 3. Self-healing Tier 4: relative window coordinate fallback
+        if (
+            chosen_el is None
+            and chosen_ocr is None
+            and chosen_tmpl is None
+            and rel_anchor is not None
+            and win.rect.width > 0
+            and win.rect.height > 0
+        ):
+            try:
+                rx = float(rel_anchor["rx"])
+                ry = float(rel_anchor["ry"])
+                if 0.0 <= rx <= 1.0 and 0.0 <= ry <= 1.0:
+                    chosen_rel_pt = (
+                        win.rect.x + int(round(win.rect.width * rx)),
+                        win.rect.y + int(round(win.rect.height * ry)),
+                    )
+                    matched_via = "rel_pos"
+                    healed_via = "rel_pos"
+            except Exception:
+                pass
+
+        if chosen_el is None and chosen_ocr is None and chosen_tmpl is None and chosen_rel_pt is None:
+            desc = template_path or needle or anchor_template or "anchors"
             return (
                 ActionResult(
                     ok=False,
@@ -617,10 +686,69 @@ class OmniDesktopController:
             pt = (chosen_tmpl["x"] + chosen_tmpl["w"] // 2, chosen_tmpl["y"] + chosen_tmpl["h"] // 2)
         elif chosen_el is not None:
             pt = chosen_el.rect.center
+        elif chosen_ocr is not None:
+            pt = chosen_ocr.rect.center
         else:
-            pt = chosen_ocr.rect.center  # type: ignore[union-attr]
+            pt = chosen_rel_pt  # type: ignore[assignment]
 
         sub = sub_action.strip().lower()
+        resolved_label = (
+            chosen_el.name
+            if chosen_el is not None
+            else (chosen_ocr.text if chosen_ocr is not None else needle)
+        )
+        label_err = self.guard.check_target_label(resolved_label, action=sub, allow_dangerous=allow_dangerous)
+        if label_err:
+            return (
+                ActionResult(ok=False, action="find_and_act", error_code="blocked_sensitive_target", message=label_err),
+                win,
+                chosen_el,
+                chosen_ocr,
+            )
+        if sub == "type" and self.guard.get_user_policy().confirm_text_input and not allow_dangerous:
+            return (
+                ActionResult(
+                    ok=False,
+                    action="find_and_act",
+                    error_code="blocked_policy_text_input",
+                    message="Blocked text input by user policy (confirm_text_input=true). Pass allow_dangerous=true after confirmation.",
+                ),
+                win,
+                chosen_el,
+                chosen_ocr,
+            )
+
+        if dry_run:
+            notify_dry_run_preview(pt[0], pt[1], label=f"DRY-RUN {sub}: {resolved_label or template_path or 'target'}")
+            dry_details: dict[str, Any] = {
+                "dry_run": True,
+                "matched_via": matched_via,
+                "point": {"x": pt[0], "y": pt[1]},
+                "matched_label": resolved_label,
+            }
+            if healed_via:
+                dry_details["healed_via"] = healed_via
+            return (
+                ActionResult(
+                    ok=True,
+                    action="find_and_act",
+                    delivery_used="dry_run",
+                    message=f"[DRY-RUN] Would {sub} '{resolved_label or template_path}' at ({pt[0]}, {pt[1]}) via {matched_via} (no OS input sent).",
+                    details=dry_details,
+                ),
+                win,
+                chosen_el,
+                chosen_ocr,
+            )
+
+        pre_hash: str | None = None
+        if verify_after:
+            try:
+                pre_img, _ = self.backend.capture_image(window=win, background_capture=True)
+                pre_hash = compute_frame_hash(pre_img)
+            except Exception:
+                pre_hash = None
+
         t_act = time.time()
         if sub in {"click", "double_click", "right_click"}:
             button = "right" if sub == "right_click" else "left"
@@ -648,14 +776,29 @@ class OmniDesktopController:
             )
 
         res.details["matched_via"] = matched_via
+        if healed_via:
+            res.details["healed_via"] = healed_via
+        if verify_after and res.ok and pre_hash is not None:
+            try:
+                time.sleep(0.12)
+                post_img, _ = self.backend.capture_image(window=win, background_capture=True)
+                res.details["ui_changed"] = compute_frame_hash(post_img) != pre_hash
+            except Exception:
+                pass
         if res.ok:
             self._emit(sub, t_act, res, chosen_el, pt, text=text if sub == "type" else None)
         if chosen_tmpl is not None:
             res.details["matched_ref"] = chosen_tmpl["ref"]
             res.details["template_score"] = chosen_tmpl["score"]
+        elif chosen_el is not None:
+            res.details["matched_ref"] = chosen_el.ref
+            res.details["matched_label"] = chosen_el.name
+        elif chosen_ocr is not None:
+            res.details["matched_ref"] = chosen_ocr.ref
+            res.details["matched_label"] = chosen_ocr.text
         else:
-            res.details["matched_ref"] = chosen_el.ref if chosen_el is not None else chosen_ocr.ref  # type: ignore[union-attr]
-            res.details["matched_label"] = chosen_el.name if chosen_el is not None else chosen_ocr.text  # type: ignore[union-attr]
+            res.details["matched_ref"] = f"rel:{pt[0]},{pt[1]}"
+            res.details["matched_label"] = resolved_label
         if total_matches > 1:
             res.details["total_matches"] = total_matches
             res.details["match_index_used"] = max(0, min(match_index, total_matches - 1))
@@ -721,6 +864,9 @@ class OmniDesktopController:
         "image_path",
         "verify",
         "ocr_engine",
+        "anchors",
+        "dry_run",
+        "verify_after",
     })
 
     def _run_step_with_v2_controls(self, step: dict[str, Any], **overrides: Any) -> tuple[ActionResult, str]:
@@ -846,6 +992,11 @@ class OmniDesktopController:
         grid: bool = False,
         preset: str | None = None,
         media_options: dict[str, Any] | None = None,
+        anchors: dict[str, Any] | None = None,
+        start_step: int = 0,
+        verify_after: bool = False,
+        audit_limit: int = 40,
+        parameterize: bool = True,
         _audit_root: bool = True,
     ) -> ActionResult:
         t0 = time.perf_counter()
@@ -898,7 +1049,13 @@ class OmniDesktopController:
             grid=grid,
             preset=preset,
             media_options=media_options,
+            anchors=anchors,
+            start_step=start_step,
+            verify_after=verify_after,
+            audit_limit=audit_limit,
+            parameterize=parameterize,
         )
+        replay_step = res.details.pop("_replay_step", None) if isinstance(res.details, dict) else None
         if _audit_root:
             self.audit.record(
                 tool="desktop_act",
@@ -910,6 +1067,10 @@ class OmniDesktopController:
                 error_code=res.error_code,
                 duration_ms=(time.perf_counter() - t0) * 1000,
                 text_chars=len(text) if text is not None else None,
+                replay_step=replay_step if isinstance(replay_step, dict) else None,
+                dry_run=dry_run,
+                healed_via=res.details.get("healed_via") if isinstance(res.details, dict) else None,
+                ui_changed=res.details.get("ui_changed") if isinstance(res.details, dict) else None,
             )
         return res
 
@@ -964,6 +1125,11 @@ class OmniDesktopController:
         grid: bool = False,
         preset: str | None = None,
         media_options: dict[str, Any] | None = None,
+        anchors: dict[str, Any] | None = None,
+        start_step: int = 0,
+        verify_after: bool = False,
+        audit_limit: int = 40,
+        parameterize: bool = True,
     ) -> ActionResult:
         act_name = action.strip().lower()
         mopts = dict(media_options or {})
@@ -1077,6 +1243,22 @@ class OmniDesktopController:
                 details=res_gc,
             )
 
+        if act_name == "hud_overlay":
+            want = str(state or text or "").strip().lower()
+            if want in {"on", "true", "1", "enable"}:
+                res_hud = set_hud_enabled(True)
+            elif want in {"off", "false", "0", "disable"}:
+                res_hud = set_hud_enabled(False)
+            else:
+                res_hud = {"ok": True, "hud_overlay": get_hud_enabled()}
+            return ActionResult(
+                ok=True,
+                action="hud_overlay",
+                delivery_used="background",
+                message=f"Click-through HUD overlay is {'ON' if res_hud['hud_overlay'] else 'OFF'} (zero idle CPU).",
+                details=res_hud,
+            )
+
         if act_name == "media_export":
             res_exp = export_session(
                 preset or "github-gif",
@@ -1118,12 +1300,21 @@ class OmniDesktopController:
         # --- Rich Clipboard ---
         if act_name == "clipboard":
             op = clipboard_op_name or ("set_files" if files else ("set_image" if image_path else ("set_text" if text is not None else "get_text")))
+            if op == "set_text" and self.guard.get_user_policy().confirm_text_input and not allow_dangerous:
+                return ActionResult(
+                    ok=False,
+                    action="clipboard",
+                    error_code="blocked_policy_text_input",
+                    message="Blocked clipboard set_text by user policy (confirm_text_input=true). Pass allow_dangerous=true after confirmation.",
+                )
             try:
                 res = clipboard_op(op, text=text, files=files, image_path=image_path)
             except Exception as exc:
                 return ActionResult(ok=False, action="clipboard", error_code="clipboard_error", message=str(exc))
             if res.ok and op in {"set_text", "set_files", "set_image"}:
-                self.recorder.record_step("clipboard", {"clipboard_op_name": op, "text": text, "files": files, "image_path": image_path})
+                rec = self.recorder.record_step("clipboard", {"clipboard_op_name": op, "text": text, "files": files, "image_path": image_path})
+                if rec:
+                    res.details["_replay_step"] = rec
             return res
 
         # --- Capture Icon Template ---
@@ -1269,6 +1460,52 @@ class OmniDesktopController:
                 return ActionResult(ok=False, action="macro_delete", error_code="macro_not_found", message=f"Macro '{macro_name}' not found.")
             return ActionResult(ok=True, action="macro_delete", delivery_used="none", message=f"Deleted macro '{macro_name}'.")
 
+        if act_name == "macro_compile":
+            entries = self.audit.query_replayable(limit=max(1, min(200, int(audit_limit))), window=str(window) if window is not None else None)
+            c_steps, c_params = compile_macro_from_audit(entries, parameterize=parameterize)
+            if not c_steps:
+                return ActionResult(
+                    ok=False,
+                    action="macro_compile",
+                    error_code="empty_compile",
+                    message="No replayable successful actions found in recent audit log to compile.",
+                )
+            if dry_run or not macro_name:
+                return ActionResult(
+                    ok=True,
+                    action="macro_compile",
+                    delivery_used="none",
+                    message=f"Compiled {len(c_steps)} step(s) from {len(entries)} audit entries (preview only; pass macro_name with dry_run=false to save).",
+                    details={
+                        "steps_count": len(c_steps),
+                        "params": c_params,
+                        "source_entries": len(entries),
+                        "steps": json.dumps(c_steps, ensure_ascii=False),
+                    },
+                )
+            try:
+                doc = self.macros.save(
+                    name=macro_name,
+                    steps=c_steps,
+                    description=macro_description or f"Compiled from {len(entries)} audit entries.",
+                    params=macro_params if macro_params is not None else c_params,
+                )
+            except ValueError as exc:
+                return ActionResult(ok=False, action="macro_compile", error_code="invalid_args", message=str(exc))
+            return ActionResult(
+                ok=True,
+                action="macro_compile",
+                delivery_used="none",
+                message=f"Compiled and saved macro v{doc['version']} '{doc['name']}' ({len(doc['steps'])} steps).",
+                details={
+                    "macro": doc["name"],
+                    "version": doc["version"],
+                    "params": doc["params"],
+                    "source_entries": len(entries),
+                    "path": str(self.macros.directory / f"{doc['name']}.json"),
+                },
+            )
+
         if act_name == "macro_run":
             if not macro_name:
                 return ActionResult(ok=False, action="macro_run", error_code="invalid_args", message="Provide 'macro_name' for macro_run.")
@@ -1279,17 +1516,31 @@ class OmniDesktopController:
                 code = str(exc).split(":", 1)[0] if ":" in str(exc) else "macro_error"
                 return ActionResult(ok=False, action="macro_run", error_code=code, message=str(exc))
 
+            start_idx = max(0, int(start_step or 0))
+            if start_idx > len(rendered):
+                return ActionResult(
+                    ok=False,
+                    action="macro_run",
+                    error_code="invalid_args",
+                    message=f"start_step={start_idx} exceeds macro length ({len(rendered)} steps).",
+                )
+
             if dry_run:
                 return ActionResult(
                     ok=True,
                     action="macro_run",
-                    delivery_used="none",
-                    message=f"[DRY-RUN] Macro '{macro_name}' expanded to {len(rendered)} steps (nothing executed).",
-                    details={"rendered_steps": json.dumps(rendered, ensure_ascii=False)},
+                    delivery_used="dry_run",
+                    message=f"[DRY-RUN] Macro '{macro_name}' expanded to {len(rendered)} steps (from step {start_idx}; nothing executed).",
+                    details={
+                        "dry_run": True,
+                        "start_step": start_idx,
+                        "rendered_steps": json.dumps(rendered[start_idx:], ensure_ascii=False),
+                    },
                 )
 
             logs: list[str] = []
-            for idx, step in enumerate(rendered):
+            for idx in range(start_idx, len(rendered)):
+                step = rendered[idx]
                 if self.backend.is_emergency_stop_pressed():
                     return ActionResult(
                         ok=False,
@@ -1304,7 +1555,8 @@ class OmniDesktopController:
                     ocr_engine=ocr_engine,
                     _audit_root=False,
                 )
-                logs.append(f"step[{idx}] {step.get('action')}: {tag} ({step_res.delivery_used})")
+                healed_note = f" [healed:{step_res.details['healed_via']}]" if isinstance(step_res.details, dict) and step_res.details.get("healed_via") else ""
+                logs.append(f"step[{idx}] {step.get('action')}: {tag} ({step_res.delivery_used}){healed_note}")
                 if not step_res.ok:
                     return ActionResult(
                         ok=False,
@@ -1312,20 +1564,41 @@ class OmniDesktopController:
                         delivery_used=step_res.delivery_used,
                         error_code=step_res.error_code or "macro_step_failed",
                         message=f"Macro '{macro_name}' stopped at step {idx}: {step_res.message}",
-                        details={"completed_steps": idx, "logs": logs},
+                        details={
+                            "completed_steps": idx,
+                            "logs": logs,
+                            "breakpoint": {
+                                "macro_name": macro_name,
+                                "failed_step": idx,
+                                "next_start_step": idx,
+                                "total_steps": len(rendered),
+                                "step_action": step.get("action"),
+                                "error_code": step_res.error_code or "macro_step_failed",
+                                "message": step_res.message,
+                                "resume_hint": f"Resolve step {idx} and resume with macro_run(macro_name='{macro_name}', start_step={idx}).",
+                            },
+                        },
                     )
             return ActionResult(
                 ok=True,
                 action="macro_run",
                 delivery_used="mixed",
-                message=f"Macro '{macro_name}' completed all {len(rendered)} steps.",
-                details={"logs": logs},
+                message=f"Macro '{macro_name}' completed steps {start_idx}..{len(rendered) - 1} ({len(rendered)} total).",
+                details={"start_step": start_idx, "logs": logs},
             )
 
         # --- Batch execution (also supports v2 condition/retries/on_error!) ---
         if act_name == "batch":
             if not steps:
                 return ActionResult(ok=False, action="batch", error_code="invalid_args", message="Provide non-empty 'steps' list.")
+            if dry_run:
+                return ActionResult(
+                    ok=True,
+                    action="batch",
+                    delivery_used="dry_run",
+                    message=f"[DRY-RUN] Batch contains {len(steps)} step(s) (nothing executed).",
+                    details={"dry_run": True, "steps_count": len(steps), "steps": json.dumps(steps, ensure_ascii=False)},
+                )
             logs = []
             for idx, step in enumerate(steps):
                 if self.backend.is_emergency_stop_pressed():
@@ -1383,9 +1656,12 @@ class OmniDesktopController:
                 template_path=template_path,
                 threshold=threshold,
                 allow_dangerous=allow_dangerous,
+                anchors=anchors,
+                dry_run=dry_run,
+                verify_after=verify_after,
             )
-            if res.ok:
-                self.recorder.record_step(
+            if res.ok and not dry_run:
+                rec = self.recorder.record_step(
                     "find_and_act",
                     {
                         "sub_action": sub_action,
@@ -1403,6 +1679,8 @@ class OmniDesktopController:
                     element=el_f,
                     ocr_item=ocr_f,
                 )
+                if rec:
+                    res.details["_replay_step"] = rec
             return res
 
         if act_name == "launch_app":
@@ -1480,6 +1758,9 @@ class OmniDesktopController:
             prot_err = self.guard.check_protected_interaction(win.process_name, win.title, allow_dangerous=allow_dangerous)
             if prot_err:
                 return ActionResult(ok=False, action=act_name, error_code="blocked_protected_window", message=prot_err)
+            pol_proc_err = self.guard.check_process_policy(win.process_name, allow_dangerous=allow_dangerous)
+            if pol_proc_err:
+                return ActionResult(ok=False, action=act_name, error_code="blocked_policy_process", message=pol_proc_err)
 
         target_sig = str(target) if target is not None else (win.ref if win else "screen")
         if act_name == "type" and text is not None:
@@ -1506,6 +1787,28 @@ class OmniDesktopController:
         }
 
         if act_name in {"click", "double_click", "right_click"}:
+            target_label = el.name if el is not None else (ocr_item.text if ocr_item is not None else None)
+            label_err = self.guard.check_target_label(target_label, action=act_name, allow_dangerous=allow_dangerous)
+            if label_err:
+                return ActionResult(ok=False, action=act_name, error_code="blocked_sensitive_target", message=label_err)
+            if dry_run:
+                click_pt = pt or (el.rect.center if el is not None else (ocr_item.rect.center if ocr_item is not None else (win.rect.center if win is not None else None)))
+                if click_pt is not None:
+                    notify_dry_run_preview(click_pt[0], click_pt[1], label=f"DRY-RUN {act_name}: {target_label or target}")
+                return ActionResult(
+                    ok=True,
+                    action=act_name,
+                    delivery_used="dry_run",
+                    message=f"[DRY-RUN] Would {act_name} '{target_label or target}' at {click_pt} (no OS input sent).",
+                    details={"dry_run": True, "point": {"x": click_pt[0], "y": click_pt[1]} if click_pt else None, "matched_label": target_label},
+                )
+            pre_hash = None
+            if verify_after and win is not None:
+                try:
+                    pre_img, _ = self.backend.capture_image(window=win, background_capture=True)
+                    pre_hash = compute_frame_hash(pre_img)
+                except Exception:
+                    pre_hash = None
             button = "right" if act_name == "right_click" else "left"
             clicks = 2 if act_name == "double_click" else 1
             t_act = time.time()
@@ -1513,8 +1816,17 @@ class OmniDesktopController:
             if res.error_code == "stale_element_token" and win:
                 self.store.invalidate_window(win.handle)
             elif res.ok:
+                if verify_after and win is not None and pre_hash is not None:
+                    try:
+                        time.sleep(0.12)
+                        post_img, _ = self.backend.capture_image(window=win, background_capture=True)
+                        res.details["ui_changed"] = compute_frame_hash(post_img) != pre_hash
+                    except Exception:
+                        pass
                 self._emit(act_name, t_act, res, el, pt)
-                self.recorder.record_step(act_name, raw_params, window=win, element=el, ocr_item=ocr_item)
+                rec = self.recorder.record_step(act_name, raw_params, window=win, element=el, ocr_item=ocr_item)
+                if rec:
+                    res.details["_replay_step"] = rec
             return res
 
         if act_name == "move":
@@ -1548,13 +1860,47 @@ class OmniDesktopController:
         if act_name == "type":
             if text is None:
                 return ActionResult(ok=False, action="type", error_code="invalid_args", message="Provide 'text' for type action.")
+            if self.guard.get_user_policy().confirm_text_input and not allow_dangerous:
+                return ActionResult(
+                    ok=False,
+                    action="type",
+                    error_code="blocked_policy_text_input",
+                    message="Blocked text input by user policy (confirm_text_input=true). Pass allow_dangerous=true after confirmation.",
+                )
+            if dry_run:
+                type_pt = pt or (el.rect.center if el is not None else (win.rect.center if win is not None else None))
+                if type_pt is not None:
+                    notify_dry_run_preview(type_pt[0], type_pt[1], label=f"DRY-RUN type ({len(text)} chars)")
+                return ActionResult(
+                    ok=True,
+                    action="type",
+                    delivery_used="dry_run",
+                    message=f"[DRY-RUN] Would type {len(text)} char(s) into {target or (win.ref if win else 'active focus')} (no OS input sent).",
+                    details={"dry_run": True, "text_chars": len(text)},
+                )
+            pre_hash = None
+            if verify_after and win is not None:
+                try:
+                    pre_img, _ = self.backend.capture_image(window=win, background_capture=True)
+                    pre_hash = compute_frame_hash(pre_img)
+                except Exception:
+                    pre_hash = None
             t_act = time.time()
             res = self.backend.type_text(win, el, text=text, clear_first=clear_first, delivery=delivery, restore_focus=restore_focus, verify=verify)
             if res.error_code == "stale_element_token" and win:
                 self.store.invalidate_window(win.handle)
             elif res.ok:
+                if verify_after and win is not None and pre_hash is not None:
+                    try:
+                        time.sleep(0.12)
+                        post_img, _ = self.backend.capture_image(window=win, background_capture=True)
+                        res.details["ui_changed"] = compute_frame_hash(post_img) != pre_hash
+                    except Exception:
+                        pass
                 self._emit("type", t_act, res, el, pt, text=text)
-                self.recorder.record_step("type", raw_params, window=win, element=el, ocr_item=ocr_item)
+                rec = self.recorder.record_step("type", raw_params, window=win, element=el, ocr_item=ocr_item)
+                if rec:
+                    res.details["_replay_step"] = rec
             return res
 
         if act_name == "press_key":
@@ -1568,7 +1914,9 @@ class OmniDesktopController:
             res = self.backend.press_key(win, key=k, restore_focus=restore_focus)
             if res.ok:
                 self._emit("press_key", t_act, res, None, None, keys=[k])
-                self.recorder.record_step("press_key", {"key": k}, window=win)
+                rec = self.recorder.record_step("press_key", {"key": k}, window=win)
+                if rec:
+                    res.details["_replay_step"] = rec
             return res
 
         if act_name == "hotkey":
@@ -1581,7 +1929,9 @@ class OmniDesktopController:
             res = self.backend.hotkey(win, keys=keys, restore_focus=restore_focus)
             if res.ok:
                 self._emit("hotkey", t_act, res, None, None, keys=list(keys))
-                self.recorder.record_step("hotkey", {"keys": keys}, window=win)
+                rec = self.recorder.record_step("hotkey", {"keys": keys}, window=win)
+                if rec:
+                    res.details["_replay_step"] = rec
             return res
 
         if act_name == "window_focus":
@@ -1721,6 +2071,7 @@ class OmniDesktopController:
             },
             "recording": get_recording_status(),
             "ghost_cursor": get_ghost_cursor_enabled(),
+            "hud_overlay": get_hud_enabled(),
             "safety": self.guard.describe_policy(),
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)
@@ -1823,12 +2174,14 @@ def build_mcp_server(controller: OmniDesktopController | None = None) -> MCPServ
             "macro_save",
             "macro_run",
             "macro_delete",
+            "macro_compile",
             "record_start",
             "record_keyframe",
             "record_caption",
             "record_stop",
             "media_export",
             "ghost_cursor",
+            "hud_overlay",
         ],
         target: str | dict[str, int] | None = None,
         window: str | int | None = None,
@@ -1880,6 +2233,11 @@ def build_mcp_server(controller: OmniDesktopController | None = None) -> MCPServ
         grid: bool = False,
         preset: str | None = None,
         media_options: dict[str, Any] | None = None,
+        anchors: dict[str, Any] | None = None,
+        start_step: int = 0,
+        verify_after: bool = False,
+        audit_limit: int = 40,
+        parameterize: bool = True,
     ) -> list[types.TextContent | types.ImageContent]:
         return ctrl.act_and_observe(
             observe_after=observe_after,
@@ -1933,6 +2291,11 @@ def build_mcp_server(controller: OmniDesktopController | None = None) -> MCPServ
             grid=grid,
             preset=preset,
             media_options=media_options,
+            anchors=anchors,
+            start_step=start_step,
+            verify_after=verify_after,
+            audit_limit=audit_limit,
+            parameterize=parameterize,
         )
 
     @server.tool(

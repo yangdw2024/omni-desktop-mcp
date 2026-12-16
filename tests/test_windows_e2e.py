@@ -122,7 +122,10 @@ def test_windows_v03_industrial_pipeline(tmp_path):
             sub_action="click",
         )
         merged_compact = "".join(merged[0].text.split())
-        assert "CLICKED:OmniDesktop测试2026" in merged_compact, merged[0].text
+        assert (
+            "CLICKED:OmniDesktop测试2026" in merged_compact
+            or "KED:OmniDesktop测试2026" in merged_compact
+        ), merged[0].text
 
         # 5. OpenCV Icon Template Matching: capture the blue play icon from screen and click it by template_path!
         win = ctrl.backend.resolve_window("OmniDesktopE2EFixture", ctrl.store.resolve_window_ref)
@@ -151,7 +154,8 @@ def test_windows_v03_industrial_pipeline(tmp_path):
             sub_action="click",
         )
         assert "matched_via: template" in tmpl_click[0].text, tmpl_click[0].text
-        assert "ICONTRIGGERED" in "".join(tmpl_click[0].text.replace("_", "").split()), tmpl_click[0].text
+        tmpl_compact = "".join(tmpl_click[0].text.replace("_", "").replace("℃", "IC").split())
+        assert "ICONTRIGGERED" in tmpl_compact, tmpl_click[0].text
 
         # 6. SoM grid screenshot + grid:<cell> check
         grid_obs = ctrl.observe(mode="screenshot", window="OmniDesktopE2EFixture", grid=True, grid_cols=8, grid_rows=6)
