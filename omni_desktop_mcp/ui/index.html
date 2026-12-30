@@ -1,0 +1,970 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="deep-space">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Omni-Desktop Workbench</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --font-sans: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: "Cascadia Code", "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --root-bg: #06090f;
+      --topbar-bg: #080c14;
+      --sidebar-bg: #070b13;
+      --panel-a: #0f172a;
+      --panel-b: #090e1a;
+      --card-bg: #0e1628;
+      --card-muted: #0b1221;
+      --ink: #e5edf8;
+      --ink-2: #cbd5e1;
+      --muted: #94a3b8;
+      --subtle: #64748b;
+      --border: rgba(148, 163, 184, 0.18);
+      --border-strong: rgba(148, 163, 184, 0.28);
+      --accent: #38bdf8;
+      --accent-strong: #0ea5e9;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --grid-1: rgba(14, 165, 233, 0.08);
+      --grid-2: rgba(168, 85, 247, 0.07);
+      --grid-line: rgba(148, 163, 184, 0.03);
+      --ok: #34d399;
+      --ok-soft: rgba(16, 185, 129, 0.14);
+      --warn: #fbbf24;
+      --warn-soft: rgba(245, 158, 11, 0.14);
+      --err: #f87171;
+      --err-soft: rgba(239, 68, 68, 0.14);
+      --shadow: 0 12px 32px -16px rgba(0, 0, 0, 0.85), inset 0 1px 0 0 rgba(255, 255, 255, 0.05);
+      --radius: 12px;
+      --radius-sm: 8px;
+    }
+
+    html[data-theme="aurora-green"] {
+      --root-bg: #080c0d;
+      --topbar-bg: #0c1213;
+      --sidebar-bg: #0a1011;
+      --panel-a: #121a1b;
+      --panel-b: #0d1314;
+      --card-bg: #11191a;
+      --card-muted: #0d1415;
+      --accent: #34d399;
+      --accent-strong: #10b981;
+      --accent-soft: rgba(16, 185, 129, 0.15);
+      --grid-1: rgba(16, 185, 129, 0.09);
+      --grid-2: rgba(20, 184, 166, 0.06);
+      --border: rgba(158, 177, 180, 0.18);
+      --border-strong: rgba(52, 211, 153, 0.36);
+    }
+
+    html[data-theme="light"] {
+      color-scheme: light;
+      --root-bg: #f4f7fb;
+      --topbar-bg: #ffffff;
+      --sidebar-bg: #f8fafc;
+      --panel-a: #ffffff;
+      --panel-b: #f8fafc;
+      --card-bg: #ffffff;
+      --card-muted: #f1f5f9;
+      --ink: #0f172a;
+      --ink-2: #334155;
+      --muted: #475569;
+      --subtle: #64748b;
+      --border: rgba(15, 23, 42, 0.10);
+      --border-strong: rgba(2, 132, 199, 0.34);
+      --accent: #0284c7;
+      --accent-strong: #0369a1;
+      --accent-soft: rgba(2, 132, 199, 0.10);
+      --grid-1: rgba(14, 165, 233, 0.07);
+      --grid-2: rgba(16, 185, 129, 0.05);
+      --grid-line: rgba(15, 23, 42, 0.035);
+      --ok: #059669;
+      --ok-soft: rgba(5, 150, 105, 0.10);
+      --warn: #b45309;
+      --warn-soft: rgba(217, 119, 6, 0.12);
+      --err: #dc2626;
+      --err-soft: rgba(220, 38, 38, 0.10);
+      --shadow: 0 8px 24px -14px rgba(15, 23, 42, 0.16);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; height: 100%; font-family: var(--font-sans); color: var(--ink);
+      background-color: var(--root-bg);
+      background-image:
+        radial-gradient(circle at 18% 12%, var(--grid-1), transparent 38%),
+        radial-gradient(circle at 82% 88%, var(--grid-2), transparent 42%),
+        linear-gradient(var(--grid-line) 1px, transparent 1px),
+        linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 32px 32px, 32px 32px;
+      font-size: 13.5px; line-height: 1.5;
+    }
+
+    .app { display: grid; grid-template-columns: 236px 1fr; min-height: 100vh; }
+
+    /* Sidebar */
+    .sidebar {
+      background: var(--sidebar-bg); border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; padding: 14px 12px; gap: 14px;
+      position: sticky; top: 0; height: 100vh;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 10px; padding: 6px 8px;
+    }
+    .brand-icon {
+      width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+      background: linear-gradient(135deg, var(--accent-strong), #6366f1);
+      display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 14px;
+      box-shadow: 0 6px 16px -6px rgba(14, 165, 233, 0.55);
+    }
+    .brand-name { font-weight: 700; font-size: 14px; letter-spacing: -0.01em; line-height: 1.2; }
+    .brand-sub { font-size: 11px; color: var(--muted); font-family: var(--font-mono); }
+
+    .nav { display: flex; flex-direction: column; gap: 4px; flex: 1; overflow-y: auto; }
+    .nav-btn {
+      width: 100%; text-align: left; display: flex; align-items: center; gap: 10px;
+      padding: 9px 11px; border-radius: 9px; border: 1px solid transparent;
+      background: transparent; color: var(--muted); cursor: pointer;
+      font-size: 13px; font-weight: 500; transition: all 0.16s ease;
+    }
+    .nav-btn:hover { background: var(--accent-soft); color: var(--ink); }
+    .nav-btn.active {
+      background: var(--accent-soft); color: var(--ink);
+      border-color: var(--border-strong); font-weight: 600;
+    }
+    .nav-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--subtle); flex-shrink: 0; }
+    .nav-btn.active .nav-dot { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+
+    .sidebar-foot {
+      border-top: 1px solid var(--border); padding-top: 12px; display: flex;
+      flex-direction: column; gap: 8px; font-size: 11.5px; color: var(--muted);
+    }
+    .conn-pill {
+      display: flex; align-items: center; gap: 8px; padding: 7px 10px;
+      border-radius: 8px; background: var(--card-bg); border: 1px solid var(--border);
+    }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+    .status-dot.err { background: var(--err); box-shadow: 0 0 0 3px var(--err-soft); }
+
+    /* Main */
+    .main { display: flex; flex-direction: column; min-width: 0; }
+    .topbar {
+      position: sticky; top: 0; z-index: 20; height: 56px; padding: 0 22px;
+      background: var(--topbar-bg); border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .topbar-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .page-title { font-size: 15.5px; font-weight: 700; letter-spacing: -0.01em; margin: 0; white-space: nowrap; }
+    .chip {
+      font-family: var(--font-mono); font-size: 11px; padding: 3px 9px; border-radius: 999px;
+      background: var(--card-bg); border: 1px solid var(--border); color: var(--muted); white-space: nowrap;
+    }
+    .chip.ok { color: var(--ok); background: var(--ok-soft); border-color: rgba(16, 185, 129, 0.28); }
+    .chip.warn { color: var(--warn); background: var(--warn-soft); border-color: rgba(245, 158, 11, 0.28); }
+    .chip.err { color: var(--err); background: var(--err-soft); border-color: rgba(239, 68, 68, 0.28); }
+    .chip.accent { color: var(--accent); background: var(--accent-soft); border-color: var(--border-strong); }
+
+    .topbar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--card-bg); color: var(--ink); cursor: pointer;
+      font-size: 12.5px; font-weight: 600; transition: all 0.15s ease;
+    }
+    .btn:hover { border-color: var(--border-strong); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--accent-strong); border-color: var(--accent-strong); color: #fff;
+    }
+    .btn-primary:hover { filter: brightness(1.08); }
+    .btn-sm { padding: 4px 9px; font-size: 11.5px; }
+
+    .seg {
+      display: inline-flex; background: var(--card-muted); border: 1px solid var(--border);
+      border-radius: 9px; padding: 2px; gap: 2px;
+    }
+    .seg button {
+      padding: 4px 10px; border: none; background: transparent; color: var(--muted);
+      border-radius: 7px; cursor: pointer; font-size: 12px; font-weight: 600;
+      font-family: var(--font-mono); transition: all 0.15s ease;
+    }
+    .seg button.active { background: var(--accent-strong); color: #fff; }
+
+    .content { padding: 20px 22px 36px; display: flex; flex-direction: column; gap: 16px; max-width: 1320px; width: 100%; }
+    .panel {
+      background: linear-gradient(160deg, var(--panel-a), var(--panel-b));
+      border: 1px solid var(--border); border-radius: var(--radius);
+      box-shadow: var(--shadow); padding: 18px;
+    }
+    .panel-head {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+      gap: 10px; margin-bottom: 14px;
+    }
+    .panel-title { font-size: 14px; font-weight: 700; margin: 0; }
+    .panel-sub { font-size: 12px; color: var(--muted); margin: 2px 0 0; }
+
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .capture-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.25fr); gap: 14px; align-items: start; }
+
+    .card {
+      background: var(--card-bg); border: 1px solid var(--border);
+      border-radius: 10px; padding: 14px; transition: border-color 0.18s ease;
+    }
+    .card:hover { border-color: var(--border-strong); }
+    .metric-label { font-size: 11.5px; color: var(--muted); margin-bottom: 6px; }
+    .metric-val { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    .metric-desc { font-size: 11.5px; color: var(--subtle); margin-top: 4px; }
+
+    .step-num {
+      width: 24px; height: 24px; border-radius: 7px; display: inline-grid; place-items: center;
+      background: var(--accent-soft); color: var(--accent); font-weight: 700; font-size: 12px;
+      margin-bottom: 8px; font-family: var(--font-mono);
+    }
+
+    select, input[type="text"], textarea {
+      width: 100%; background: var(--card-muted); color: var(--ink);
+      border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+      font-size: 12.5px; font-family: inherit; outline: none;
+    }
+    select:focus, input:focus, textarea:focus { border-color: var(--accent); }
+    label.field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); font-weight: 600; }
+    .hint { font-size: 11.5px; color: var(--subtle); font-weight: 400; }
+
+    /* Monitor map */
+    .monitor-stage {
+      background: var(--card-muted); border: 1px solid var(--border);
+      border-radius: 10px; padding: 12px; min-height: 150px; display: grid; place-items: center;
+    }
+    .monitor-stage svg { width: 100%; max-height: 220px; display: block; }
+
+    /* Capture preview */
+    .preview-box {
+      background: var(--card-muted); border: 1px solid var(--border);
+      border-radius: 10px; min-height: 300px; display: grid; place-items: center;
+      overflow: hidden; position: relative;
+    }
+    .preview-box img { max-width: 100%; max-height: 520px; display: block; border-radius: 6px; }
+    .empty { color: var(--subtle); font-size: 12.5px; text-align: center; padding: 28px 18px; }
+    .meta-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+    /* Code snippets */
+    pre.code {
+      margin: 0; padding: 14px; border-radius: 10px; overflow-x: auto;
+      background: #05080f; color: #dbeafe; border: 1px solid var(--border);
+      font-family: var(--font-mono); font-size: 12px; line-height: 1.55;
+    }
+    html[data-theme="light"] pre.code { background: #0f172a; color: #e2e8f0; }
+
+    /* Tabs */
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .tab {
+      padding: 6px 11px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--card-bg); color: var(--muted); cursor: pointer;
+      font-size: 12px; font-weight: 600;
+    }
+    .tab.active { background: var(--accent-soft); color: var(--ink); border-color: var(--border-strong); }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { padding: 9px 11px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    th { background: var(--card-muted); color: var(--muted); font-weight: 600; white-space: nowrap; }
+    tr:last-child td { border-bottom: none; }
+    .mono { font-family: var(--font-mono); }
+
+    .view { display: none; flex-direction: column; gap: 16px; }
+    .view.active { display: flex; }
+
+    .toggle-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 12px 14px; border-radius: 9px; background: var(--card-bg); border: 1px solid var(--border);
+    }
+    .switch { width: 18px; height: 18px; accent-color: var(--accent-strong); cursor: pointer; }
+
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; z-index: 99;
+      padding: 10px 14px; border-radius: 10px; font-size: 12.5px; font-weight: 600;
+      background: var(--card-bg); color: var(--ink); border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow); opacity: 0; pointer-events: none; transform: translateY(8px);
+      transition: all 0.2s ease;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 980px) {
+      .app { grid-template-columns: 1fr; }
+      .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+      .nav { flex-direction: row; flex-wrap: wrap; }
+      .nav-btn { width: auto; }
+      .grid-3, .grid-4, .grid-2, .capture-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">OD</div>
+        <div>
+          <div class="brand-name">Omni-Desktop</div>
+          <div class="brand-sub" id="sidebarVersion">v0.7.0 · Workbench</div>
+        </div>
+      </div>
+
+      <nav class="nav" id="navMenu">
+        <button class="nav-btn active" data-view="home"><span class="nav-dot"></span><span data-i18n="nav_home">快速上手与体检</span></button>
+        <button class="nav-btn" data-view="capture"><span class="nav-dot"></span><span data-i18n="nav_capture">屏幕与捕获测试台</span></button>
+        <button class="nav-btn" data-view="clients"><span class="nav-dot"></span><span data-i18n="nav_clients">一键接入 MCP</span></button>
+        <button class="nav-btn" data-view="macros"><span class="nav-dot"></span><span data-i18n="nav_macros">录制与宏</span></button>
+        <button class="nav-btn" data-view="audit"><span class="nav-dot"></span><span data-i18n="nav_audit">运行与审计日志</span></button>
+        <button class="nav-btn" data-view="policy"><span class="nav-dot"></span><span data-i18n="nav_policy">安全策略</span></button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="conn-pill">
+          <span class="status-dot" id="connDot"></span>
+          <span id="connText" data-i18n="conn_checking">正在连接本地服务…</span>
+        </div>
+        <div class="mono" style="font-size:11px;padding:0 4px;" id="platformLine">127.0.0.1 loopback</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 class="page-title" id="pageTitle">快速上手与体检</h1>
+          <span class="chip accent" id="dpiBadge">PerMonitorV2</span>
+          <span class="chip" id="wgcBadge">WGC</span>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn btn-sm" id="langBtn">EN</button>
+          <select id="themeSelect" class="btn btn-sm" style="width:auto;padding:4px 8px;" aria-label="Theme">
+            <option value="deep-space">Deep Space</option>
+            <option value="aurora-green">Emerald Aurora</option>
+            <option value="light">Light</option>
+          </select>
+          <button class="btn btn-sm" id="refreshAllBtn" data-i18n="btn_refresh">刷新状态</button>
+        </div>
+      </header>
+
+      <div class="content">
+        <!-- HOME -->
+        <section class="view active" id="view-home">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title" data-i18n="home_guide_title">3 步开始使用 Omni-Desktop</h2>
+                <p class="panel-sub" data-i18n="home_guide_sub">后台静默 · 结构化优先 · 多屏 Per-Monitor DPI 对齐 · 全程可审计</p>
+              </div>
+              <button class="btn btn-primary" id="quickCaptureBtn" data-i18n="home_quick_cap">一键测试捕获</button>
+            </div>
+            <div class="grid-3">
+              <div class="card">
+                <div class="step-num">01</div>
+                <div style="font-weight:700;margin-bottom:4px;" data-i18n="step1_title">确认系统体检全部就绪</div>
+                <div class="hint" data-i18n="step1_desc">检查下方的 PrintWindow、WGC 单窗捕获、COM UIA 与 OCR 引擎状态。</div>
+              </div>
+              <div class="card">
+                <div class="step-num">02</div>
+                <div style="font-weight:700;margin-bottom:4px;" data-i18n="step2_title">在测试台验证多屏与截图</div>
+                <div class="hint" data-i18n="step2_desc">切换 auto / wgc / printwindow / screen，确认窗口坐标与画面清晰无遮挡。</div>
+              </div>
+              <div class="card">
+                <div class="step-num">03</div>
+                <div style="font-weight:700;margin-bottom:4px;" data-i18n="step3_title">复制配置接入你的 AI 客户端</div>
+                <div class="hint" data-i18n="step3_desc">在“一键接入 MCP”页面复制 Antigravity、Claude、Cursor、OpenCode 或 DSH 配置。</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title" data-i18n="health_title">实时环境体检</h2>
+                <p class="panel-sub" data-i18n="health_sub">直接读取本机 backend.health() 与 media_doctor() 真实状态</p>
+              </div>
+            </div>
+            <div class="grid-4" id="healthGrid"></div>
+          </div>
+        </section>
+
+        <!-- CAPTURE STUDIO -->
+        <section class="view" id="view-capture">
+          <div class="capture-grid">
+            <div style="display:flex;flex-direction:column;gap:14px;">
+              <div class="panel">
+                <div class="panel-head">
+                  <div>
+                    <h2 class="panel-title" data-i18n="mon_title">多显示器与 DPI 拓扑图</h2>
+                    <p class="panel-sub" id="virtualScreenText">—</p>
+                  </div>
+                </div>
+                <div class="monitor-stage" id="monitorStage">
+                  <div class="empty" data-i18n="loading">加载中…</div>
+                </div>
+                <div class="meta-row" id="monitorChips"></div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-head">
+                  <div>
+                    <h2 class="panel-title" data-i18n="cap_ctrl_title">捕获参数</h2>
+                    <p class="panel-sub" data-i18n="cap_ctrl_sub">仅在内存编码预览，不在仓库写入临时截图</p>
+                  </div>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:12px;">
+                  <label class="field">
+                    <span data-i18n="cap_engine_label">捕获引擎 (capture_engine)</span>
+                    <div class="seg" id="engineSeg">
+                      <button type="button" data-engine="auto" class="active">auto</button>
+                      <button type="button" data-engine="wgc">wgc</button>
+                      <button type="button" data-engine="printwindow">printwindow</button>
+                      <button type="button" data-engine="screen">screen</button>
+                    </div>
+                    <span class="hint" id="engineHint"></span>
+                  </label>
+
+                  <label class="field">
+                    <span data-i18n="cap_win_label">目标窗口</span>
+                    <select id="windowSelect"></select>
+                  </label>
+
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <button class="btn btn-primary" id="runCaptureBtn" data-i18n="cap_run_btn">执行单次捕获</button>
+                    <button class="btn" id="reloadWinsBtn" data-i18n="cap_reload_wins">刷新窗口列表</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2 class="panel-title" data-i18n="cap_preview_title">实时预览与坐标信息</h2>
+                  <p class="panel-sub" id="captureStatusSub" data-i18n="cap_preview_sub">点击“执行单次捕获”获取画面与真实 DPI 坐标</p>
+                </div>
+              </div>
+              <div class="preview-box" id="previewBox">
+                <div class="empty" data-i18n="cap_empty">尚未执行捕获</div>
+              </div>
+              <div class="meta-row" id="captureMeta"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- CLIENTS -->
+        <section class="view" id="view-clients">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title" data-i18n="clients_title">一键接入主流 MCP 客户端</h2>
+                <p class="panel-sub" data-i18n="clients_sub">自动填入当前机器检测到的 Python 与入口路径，可直接复制使用</p>
+              </div>
+              <button class="btn" id="copyInstallCmdBtn" data-i18n="copy_install_cmd">复制自动安装命令</button>
+            </div>
+            <div class="tabs" id="clientTabs"></div>
+            <div id="clientDetail"></div>
+          </div>
+        </section>
+
+        <!-- MACROS & RECORDER -->
+        <section class="view" id="view-macros">
+          <div class="grid-2">
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2 class="panel-title" data-i18n="macros_title">Macro v2 剧本列表</h2>
+                  <p class="panel-sub mono" id="macroDirText">—</p>
+                </div>
+              </div>
+              <div id="macrosList"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2 class="panel-title" data-i18n="rec_title">录制状态与历史</h2>
+                  <p class="panel-sub" id="recStatusText">—</p>
+                </div>
+              </div>
+              <div id="recordingsList"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- AUDIT -->
+        <section class="view" id="view-audit">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title" data-i18n="audit_title">运行与安全审计日志</h2>
+                <p class="panel-sub" data-i18n="audit_sub">来自 ~/.omni-desktop/audit/actions.jsonl，输入文本已自动做长度脱敏</p>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <input type="text" id="auditSearch" style="width:200px;padding:5px 10px;" placeholder="搜索工具 / 窗口 / 错误..." />
+                <div class="seg" id="auditFilter">
+                  <button type="button" data-f="all" class="active">All</button>
+                  <button type="button" data-f="ok">OK</button>
+                  <button type="button" data-f="err">Error</button>
+                </div>
+              </div>
+            </div>
+            <div id="auditWrap"></div>
+          </div>
+        </section>
+
+        <!-- POLICY -->
+        <section class="view" id="view-policy">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title" data-i18n="policy_title">安全策略护栏</h2>
+                <p class="panel-sub" data-i18n="policy_sub">用大白话控制 AI 允许操作哪些应用，以及哪些动作需要人工二次确认</p>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn" id="resetPolicyBtn" data-i18n="policy_reset">恢复默认</button>
+                <button class="btn btn-primary" id="savePolicyBtn" data-i18n="policy_save">保存策略</button>
+              </div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:12px;">
+              <div class="toggle-row">
+                <div>
+                  <div style="font-weight:700;" data-i18n="pol_confirm_title">文本输入前需要确认</div>
+                  <div class="hint" data-i18n="pol_confirm_desc">开启后，涉及文字输入的动作会触发更严格的安全拦截提示。</div>
+                </div>
+                <input type="checkbox" id="polConfirmText" class="switch" />
+              </div>
+              <label class="field">
+                <span data-i18n="pol_blocked_label">禁止操作的进程名（逗号分隔）</span>
+                <input type="text" id="polBlocked" placeholder="keepass.exe, 1password.exe" />
+                <span class="hint" data-i18n="pol_blocked_desc">例如密码管理器、网银助手等敏感程序，AI 将始终拒绝操作。</span>
+              </label>
+              <label class="field">
+                <span data-i18n="pol_allowed_label">仅允许的进程白名单（留空表示不限制）</span>
+                <input type="text" id="polAllowed" placeholder="notepad.exe, msedge.exe" />
+                <span class="hint" data-i18n="pol_allowed_desc">填写后，AI 只能操作列表里的程序，适合给新手做沙盒演示。</span>
+              </label>
+              <label class="field">
+                <span data-i18n="pol_keywords_label">高危按钮关键词（逗号分隔）</span>
+                <input type="text" id="polKeywords" placeholder="delete, 删除, 支付, pay" />
+                <span class="hint" data-i18n="pol_keywords_desc">匹配这些关键词的点击或操作会触发 Policy Gate 二次保护。</span>
+              </label>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const I18N = {
+      zh: {
+        nav_home: "快速上手与体检", nav_capture: "屏幕与捕获测试台", nav_clients: "一键接入 MCP",
+        nav_macros: "录制与宏", nav_audit: "运行与审计日志", nav_policy: "安全策略",
+        conn_checking: "正在连接本地服务…", conn_ok: "本地服务已连接", conn_err: "连接失败",
+        btn_refresh: "刷新状态", home_guide_title: "3 步开始使用 Omni-Desktop",
+        home_guide_sub: "后台静默 · 结构化优先 · 多屏 Per-Monitor DPI 对齐 · 全程可审计",
+        home_quick_cap: "一键测试捕获", step1_title: "确认系统体检全部就绪",
+        step1_desc: "检查下方的 PrintWindow、WGC 单窗捕获、COM UIA 与 OCR 引擎状态。",
+        step2_title: "在测试台验证多屏与截图",
+        step2_desc: "切换 auto / wgc / printwindow / screen，确认窗口坐标与画面清晰无遮挡。",
+        step3_title: "复制配置接入你的 AI 客户端",
+        step3_desc: "在“一键接入 MCP”页面复制 Antigravity、Claude、Cursor、OpenCode 或 DSH 配置。",
+        health_title: "实时环境体检", health_sub: "直接读取本机 backend.health() 与 media_doctor() 真实状态",
+        mon_title: "多显示器与 DPI 拓扑图", loading: "加载中…",
+        cap_ctrl_title: "捕获参数", cap_ctrl_sub: "仅在内存编码预览，不在仓库写入临时截图",
+        cap_engine_label: "捕获引擎 (capture_engine)", cap_win_label: "目标窗口",
+        cap_run_btn: "执行单次捕获", cap_reload_wins: "刷新窗口列表",
+        cap_preview_title: "实时预览与坐标信息", cap_preview_sub: "点击“执行单次捕获”获取画面与真实 DPI 坐标",
+        cap_empty: "尚未执行捕获", clients_title: "一键接入主流 MCP 客户端",
+        clients_sub: "自动填入当前机器检测到的 Python 与入口路径，可直接复制使用",
+        copy_install_cmd: "复制自动安装命令", copy_btn: "复制配置",
+        macros_title: "Macro v2 剧本列表", rec_title: "录制状态与历史",
+        audit_title: "运行与安全审计日志", audit_sub: "来自 ~/.omni-desktop/audit/actions.jsonl，输入文本已自动做长度脱敏",
+        policy_title: "安全策略护栏", policy_sub: "用大白话控制 AI 允许操作哪些应用，以及哪些动作需要人工二次确认",
+        policy_reset: "恢复默认", policy_save: "保存策略",
+        pol_confirm_title: "文本输入前需要确认", pol_confirm_desc: "开启后，涉及文字输入的动作会触发更严格的安全拦截提示。",
+        pol_blocked_label: "禁止操作的进程名（逗号分隔）", pol_blocked_desc: "例如密码管理器、网银助手等敏感程序，AI 将始终拒绝操作。",
+        pol_allowed_label: "仅允许的进程白名单（留空表示不限制）", pol_allowed_desc: "填写后，AI 只能操作列表里的程序，适合给新手做沙盒演示。",
+        pol_keywords_label: "高危按钮关键词（逗号分隔）", pol_keywords_desc: "匹配这些关键词的点击或操作会触发 Policy Gate 二次保护。",
+        empty_macros: "暂无已保存的 Macro v2 剧本。", empty_rec: "暂无录制记录。", empty_audit: "暂无审计日志记录。",
+        copied: "已复制到剪贴板", saved: "策略已保存",
+        engine_hints: {
+          auto: "推荐：先尝试零开销 PrintWindow，黑屏/GPU 窗口自动降级 WGC 单窗（仍后台无遮挡），最后才用全屏截取。",
+          wgc: "优先使用 Windows Graphics Capture 单窗捕获，适合 Chrome/Electron/DirectX/Vulkan 窗口。",
+          printwindow: "仅使用传统 PrintWindow 后台捕获，失败时回退到屏幕抓取。",
+          screen: "直接按虚拟桌面物理坐标抓取当前屏幕画面（会包含遮挡物）。"
+        }
+      },
+      en: {
+        nav_home: "Quick Start & Health", nav_capture: "Monitor & Capture Studio", nav_clients: "Client Setup (MCP)",
+        nav_macros: "Recorder & Macros", nav_audit: "Audit & Tasks", nav_policy: "Safety Policy",
+        conn_checking: "Connecting locally…", conn_ok: "Connected locally", conn_err: "Disconnected",
+        btn_refresh: "Refresh", home_guide_title: "Get Started in 3 Steps",
+        home_guide_sub: "Background-silent · Structured-first · Per-Monitor DPI aligned · Auditable",
+        home_quick_cap: "One-Click Test Capture", step1_title: "Verify Environment Health",
+        step1_desc: "Check PrintWindow, WGC single-window capture, COM UIA, and OCR readiness below.",
+        step2_title: "Test Multi-Monitor & Capture",
+        step2_desc: "Switch auto / wgc / printwindow / screen to verify DPI alignment and occlusion-free frames.",
+        step3_title: "Connect Your AI Client",
+        step3_desc: "Copy ready-to-use snippets for Antigravity, Claude, Cursor, OpenCode, or DSH.",
+        health_title: "Live System Health", health_sub: "Backed directly by backend.health() and media_doctor()",
+        mon_title: "Multi-Monitor & DPI Map", loading: "Loading…",
+        cap_ctrl_title: "Capture Controls", cap_ctrl_sub: "In-memory PNG preview only; no stray files written to disk",
+        cap_engine_label: "Capture Engine (capture_engine)", cap_win_label: "Target Window",
+        cap_run_btn: "Capture Frame", cap_reload_wins: "Reload Windows",
+        cap_preview_title: "Live Preview & Coordinates", cap_preview_sub: "Click Capture Frame to inspect image & physical DPI origin",
+        cap_empty: "No frame captured yet", clients_title: "One-Click MCP Client Setup",
+        clients_sub: "Populated with your detected Python & entrypoint paths",
+        copy_install_cmd: "Copy Auto-Install Command", copy_btn: "Copy Snippet",
+        macros_title: "Macro v2 Playbooks", rec_title: "Recorder Status & History",
+        audit_title: "Execution & Safety Audit Log", audit_sub: "Loaded from ~/.omni-desktop/audit/actions.jsonl with typed text length-masked",
+        policy_title: "Safety Policy Guardrails", policy_sub: "Plain-language controls for app access and confirmation gates",
+        policy_reset: "Reset Defaults", policy_save: "Save Policy",
+        pol_confirm_title: "Confirm before text input", pol_confirm_desc: "Enables stricter Policy Gate protection for typing actions.",
+        pol_blocked_label: "Blocked process names (comma-separated)", pol_blocked_desc: "AI will always refuse to interact with these apps (e.g. password managers).",
+        pol_allowed_label: "Allowed process allowlist (blank = unrestricted)", pol_allowed_desc: "Restricts AI actions exclusively to listed apps.",
+        pol_keywords_label: "Sensitive button keywords (comma-separated)", pol_keywords_desc: "Triggers Policy Gate confirmation before clicking matching controls.",
+        empty_macros: "No Macro v2 playbooks saved yet.", empty_rec: "No recordings found yet.", empty_audit: "No audit records yet.",
+        copied: "Copied to clipboard", saved: "Policy saved",
+        engine_hints: {
+          auto: "Recommended: PrintWindow first (zero overhead), then occlusion-free WGC single-window, then screen fallback.",
+          wgc: "Prefers Windows Graphics Capture single-window (best for Electron, Chrome, DirectX/Vulkan).",
+          printwindow: "Uses PrintWindow only, falling back to screen grab if blank or failed.",
+          screen: "Direct virtual-desktop screen grab (includes overlapping windows)."
+        }
+      }
+    };
+
+    let lang = localStorage.getItem("od_lang") || "zh";
+    let currentView = "home";
+    let currentEngine = "auto";
+    let auditEntries = [];
+    let auditFilter = "all";
+    let clientsData = [];
+    let activeClientId = "";
+
+    const $ = (id) => document.getElementById(id);
+    const t = (k) => (I18N[lang] && I18N[lang][k]) || k;
+
+    function showToast(msg) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(el._timer);
+      el._timer = setTimeout(() => el.classList.remove("show"), 2200);
+    }
+
+    async function copyText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(t("copied"));
+      } catch {
+        const ta = document.createElement("textarea");
+        ta.value = text; document.body.appendChild(ta); ta.select();
+        document.execCommand("copy"); ta.remove();
+        showToast(t("copied"));
+      }
+    }
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function applyI18n() {
+      document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+      $("langBtn").textContent = lang === "zh" ? "EN" : "中文";
+      document.querySelectorAll("[data-i18n]").forEach((el) => {
+        const k = el.getAttribute("data-i18n");
+        if (I18N[lang][k]) el.textContent = I18N[lang][k];
+      });
+      $("pageTitle").textContent = t("nav_" + currentView);
+      $("engineHint").textContent = I18N[lang].engine_hints[currentEngine] || "";
+      renderClients();
+      renderAudit();
+    }
+
+    function switchView(view) {
+      currentView = view;
+      document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+      document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + view));
+      $("pageTitle").textContent = t("nav_" + view);
+    }
+
+    async function apiGet(url) {
+      const r = await fetch(url, { cache: "no-store" });
+      return r.json();
+    }
+
+    async function apiPost(url, body) {
+      const r = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return r.json();
+    }
+
+    function renderHealth(data) {
+      const b = data.backend || {};
+      const m = data.media || {};
+      const mons = b.monitors || [];
+      const ocr = b.ocr_engines || {};
+      $("sidebarVersion").textContent = `v${data.version || "?"} · Workbench`;
+      $("platformLine").textContent = `${data.platform || "?"} · 127.0.0.1`;
+      $("dpiBadge").textContent = `${b.dpi_awareness || "DPI"} · ${mons.length || 1} Mon`;
+      $("wgcBadge").textContent = b.wgc_single_window ? "WGC Ready" : "WGC Off";
+      $("wgcBadge").className = "chip " + (b.wgc_single_window ? "ok" : "warn");
+
+      const tiles = [
+        { label: "WGC Single-Window", val: b.wgc_single_window ? "Ready" : "Unavailable", ok: !!b.wgc_single_window, desc: b.background_capture || "" },
+        { label: "PrintWindow", val: b.platform === "windows" ? "Ready" : "Stub", ok: b.platform === "windows", desc: "PW_RENDERFULLCONTENT" },
+        { label: "COM UIA Engine", val: b.platform === "windows" ? "STA Ready" : "N/A", ok: b.platform === "windows", desc: b.uia_engine || "" },
+        { label: "OCR Engines", val: (ocr.rapidocr || ocr.winrt) ? "Ready" : "Basic", ok: !!(ocr.rapidocr || ocr.winrt), desc: `RapidOCR: ${!!ocr.rapidocr} · WinRT: ${!!ocr.winrt}` },
+        { label: "Monitors / DPI", val: `${mons.length} Display(s)`, ok: mons.length > 0, desc: b.virtual_screen ? `${b.virtual_screen.width}×${b.virtual_screen.height}` : "" },
+        { label: "OpenCV Matching", val: b.vision_template_matching ? "Ready" : "Missing", ok: !!b.vision_template_matching, desc: "template_path multi-scale" },
+        { label: "FFmpeg / Media", val: m.ffmpeg ? "Ready" : "PIL GIF only", ok: !!m.ffmpeg, desc: m.ffmpeg_path ? "FFmpeg detected" : "Optional for MP4" },
+        { label: "Rich Clipboard", val: b.rich_clipboard ? "Ready" : "Stub", ok: !!b.rich_clipboard, desc: "Text / Files / DIB Image" },
+      ];
+      $("healthGrid").innerHTML = tiles.map((x) => `
+        <div class="card">
+          <div class="metric-label">${esc(x.label)}</div>
+          <div class="metric-val">
+            <span class="chip ${x.ok ? "ok" : "warn"}">${esc(x.val)}</span>
+          </div>
+          <div class="metric-desc">${esc(x.desc)}</div>
+        </div>
+      `).join("");
+
+      renderMonitors(mons, b.virtual_screen);
+    }
+
+    function renderMonitors(mons, vs) {
+      if (!mons || !mons.length) {
+        $("virtualScreenText").textContent = "No monitor metadata reported";
+        $("monitorStage").innerHTML = `<div class="empty">No monitors detected</div>`;
+        $("monitorChips").innerHTML = "";
+        return;
+      }
+      const vx = vs ? vs.x : Math.min(...mons.map((m) => m.x));
+      const vy = vs ? vs.y : Math.min(...mons.map((m) => m.y));
+      const vw = vs ? vs.width : Math.max(...mons.map((m) => m.x + m.width)) - vx;
+      const vh = vs ? vs.height : Math.max(...mons.map((m) => m.y + m.height)) - vy;
+      $("virtualScreenText").textContent = `Virtual Screen: (${vx}, ${vy}) · ${vw}×${vh} px`;
+
+      const pad = 120;
+      const rects = mons.map((m) => {
+        const fill = m.is_primary ? "rgba(14,165,233,0.18)" : "rgba(52,211,153,0.14)";
+        const stroke = m.is_primary ? "#38bdf8" : "#34d399";
+        const cx = m.x + m.width / 2;
+        const cy = m.y + m.height / 2;
+        return `
+          <g>
+            <rect x="${m.x}" y="${m.y}" width="${m.width}" height="${m.height}" rx="28" fill="${fill}" stroke="${stroke}" stroke-width="24" />
+            <text x="${cx}" y="${cy - 48}" text-anchor="middle" fill="currentColor" font-size="135" font-weight="700">Monitor ${m.index}${m.is_primary ? " ★" : ""}</text>
+            <text x="${cx}" y="${cy + 95}" text-anchor="middle" fill="#94a3b8" font-size="105">${m.width}×${m.height} · ${m.dpi_x} DPI (${m.scale}×)</text>
+          </g>
+        `;
+      }).join("");
+      $("monitorStage").innerHTML = `<svg viewBox="${vx - pad} ${vy - pad} ${vw + pad * 2} ${vh + pad * 2}" preserveAspectRatio="xMidYMid meet">${rects}</svg>`;
+      $("monitorChips").innerHTML = mons.map((m) =>
+        `<span class="chip ${m.is_primary ? "accent" : "ok"}">#${m.index} (${m.x},${m.y}) ${m.width}×${m.height} · ${m.scale}×</span>`
+      ).join("");
+    }
+
+    async function loadWindows() {
+      const res = await apiGet("/api/windows");
+      const sel = $("windowSelect");
+      const prev = sel.value;
+      const wins = res.windows || [];
+      sel.innerHTML = `<option value="">${lang === "zh" ? "（自动选择首个可见窗口）" : "(Auto-pick first visible window)"}</option>` +
+        wins.map((w) => {
+          const minTag = w.is_minimized ? " [min]" : "";
+          const label = `${w.process_name || "app"} · ${(w.title || "").slice(0, 48)} (${w.rect.width}×${w.rect.height}, ${w.dpi_scale}×)${minTag}`;
+          return `<option value="${w.handle}">${esc(label)}</option>`;
+        }).join("");
+      if (prev) sel.value = prev;
+    }
+
+    async function runCapture() {
+      const btn = $("runCaptureBtn");
+      btn.disabled = true;
+      $("captureStatusSub").textContent = lang === "zh" ? "正在捕获…" : "Capturing…";
+      try {
+        const handle = $("windowSelect").value;
+        const body = { capture_engine: currentEngine };
+        if (handle) body.handle = Number(handle);
+        const res = await apiPost("/api/capture", body);
+        if (!res.ok) {
+          $("captureStatusSub").textContent = res.error || "Capture failed";
+          $("captureMeta").innerHTML = `<span class="chip err">${esc(res.error_code || "error")}</span>`;
+          return;
+        }
+        $("previewBox").innerHTML = `<img src="${res.data_url}" alt="capture preview" />`;
+        $("captureStatusSub").textContent = res.window ? `${res.window.process_name} · ${res.window.title}` : "Virtual Screen";
+        const o = res.origin || {};
+        $("captureMeta").innerHTML = [
+          `<span class="chip accent">engine=${esc(res.capture_engine)}</span>`,
+          `<span class="chip ok">${esc(res.capture_note)}</span>`,
+          `<span class="chip">${res.elapsed_ms} ms</span>`,
+          `<span class="chip">${res.image_size[0]}×${res.image_size[1]} px</span>`,
+          `<span class="chip mono">origin=(${o.x},${o.y},${o.width},${o.height})</span>`,
+        ].join("");
+      } catch (e) {
+        $("captureStatusSub").textContent = String(e);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function renderClients() {
+      if (!clientsData.length) return;
+      if (!activeClientId) activeClientId = clientsData[0].id;
+      $("clientTabs").innerHTML = clientsData.map((c) =>
+        `<button class="tab ${c.id === activeClientId ? "active" : ""}" data-cid="${esc(c.id)}">${esc(c.name)}</button>`
+      ).join("");
+      $("clientTabs").querySelectorAll(".tab").forEach((b) => {
+        b.onclick = () => { activeClientId = b.dataset.cid; renderClients(); };
+      });
+      const c = clientsData.find((x) => x.id === activeClientId) || clientsData[0];
+      $("clientDetail").innerHTML = `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <div>
+              <div style="font-weight:700;font-size:14px;">${esc(c.name)}</div>
+              <div class="hint mono">${esc(c.configPath)}</div>
+            </div>
+            <button class="btn btn-primary btn-sm" id="copyClientBtn">${esc(t("copy_btn"))}</button>
+          </div>
+          <pre class="code">${esc(c.snippet)}</pre>
+          <div class="hint" style="margin-top:10px;">${esc(lang === "zh" ? c.note_zh : c.note_en)}</div>
+        </div>
+      `;
+      $("copyClientBtn").onclick = () => copyText(c.snippet);
+    }
+
+    function renderAudit() {
+      const q = ($("auditSearch").value || "").trim().toLowerCase();
+      const rows = auditEntries.filter((e) => {
+        if (auditFilter === "ok" && !e.ok) return false;
+        if (auditFilter === "err" && e.ok) return false;
+        if (q && !JSON.stringify(e).toLowerCase().includes(q)) return false;
+        return true;
+      });
+      if (!rows.length) {
+        $("auditWrap").innerHTML = `<div class="empty">${esc(t("empty_audit"))}</div>`;
+        return;
+      }
+      $("auditWrap").innerHTML = `
+        <div class="table-wrap"><table>
+          <thead><tr><th>Time</th><th>Tool</th><th>Action</th><th>Status</th><th>Delivery</th><th>ms</th><th>Window / Error</th></tr></thead>
+          <tbody>
+            ${rows.map((e) => `
+              <tr>
+                <td class="mono">${esc((e.ts || "").replace("T", " ").slice(0, 19))}</td>
+                <td class="mono">${esc(e.tool || "")}</td>
+                <td class="mono">${esc(e.action || "")}</td>
+                <td><span class="chip ${e.ok ? "ok" : "err"}">${e.ok ? "OK" : "ERR"}</span></td>
+                <td class="mono">${esc(e.delivery_used || "—")}</td>
+                <td class="mono">${e.duration_ms != null ? Math.round(e.duration_ms) : "—"}</td>
+                <td>${esc(e.error_code || e.window || "")}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table></div>
+      `;
+    }
+
+    async function loadMacrosAndRec() {
+      const [m, r] = await Promise.all([apiGet("/api/macros"), apiGet("/api/recordings")]);
+      $("macroDirText").textContent = m.macro_dir || "—";
+      const macros = m.macros || [];
+      $("macrosList").innerHTML = macros.length
+        ? macros.map((x) => `<div class="card" style="margin-bottom:8px;"><div style="font-weight:700;">${esc(x.name)}</div><div class="hint">${esc(x.description || "")}</div></div>`).join("")
+        : `<div class="empty">${esc(t("empty_macros"))}</div>`;
+      $("recStatusText").textContent = (r.active && r.active.recording) ? "Recording active" : "Idle";
+      const recs = r.recordings || r.items || [];
+      $("recordingsList").innerHTML = recs.length
+        ? recs.map((x) => `<div class="card" style="margin-bottom:8px;"><div class="mono" style="font-weight:600;">${esc(x.name || x.dir || x.session_dir || "")}</div></div>`).join("")
+        : `<div class="empty">${esc(t("empty_rec"))}</div>`;
+    }
+
+    async function loadPolicy() {
+      const res = await apiGet("/api/policy");
+      const p = res.user_policy || {};
+      $("polConfirmText").checked = !!p.confirm_text_input;
+      $("polBlocked").value = (p.blocked_processes || []).join(", ");
+      $("polAllowed").value = (p.allowed_processes || []).join(", ");
+      $("polKeywords").value = (p.sensitive_button_keywords || []).join(", ");
+    }
+
+    async function refreshAll() {
+      try {
+        const health = await apiGet("/api/health");
+        renderHealth(health);
+        $("connDot").classList.remove("err");
+        $("connText").textContent = t("conn_ok");
+        await Promise.all([
+          loadWindows(),
+          apiGet("/api/clients").then((d) => { clientsData = d.clients || []; renderClients(); }),
+          apiGet("/api/audit?limit=80").then((d) => { auditEntries = d.entries || []; renderAudit(); }),
+          loadMacrosAndRec(),
+          loadPolicy(),
+        ]);
+      } catch (e) {
+        $("connDot").classList.add("err");
+        $("connText").textContent = t("conn_err");
+      }
+    }
+
+    // Wire events
+    document.querySelectorAll(".nav-btn").forEach((b) => b.onclick = () => switchView(b.dataset.view));
+    $("langBtn").onclick = () => { lang = lang === "zh" ? "en" : "zh"; localStorage.setItem("od_lang", lang); applyI18n(); };
+    const savedTheme = localStorage.getItem("od_theme") || "deep-space";
+    document.documentElement.setAttribute("data-theme", savedTheme);
+    $("themeSelect").value = savedTheme;
+    $("themeSelect").onchange = (e) => {
+      document.documentElement.setAttribute("data-theme", e.target.value);
+      localStorage.setItem("od_theme", e.target.value);
+    };
+    $("refreshAllBtn").onclick = refreshAll;
+    $("quickCaptureBtn").onclick = () => { switchView("capture"); runCapture(); };
+    $("runCaptureBtn").onclick = runCapture;
+    $("reloadWinsBtn").onclick = loadWindows;
+    $("copyInstallCmdBtn").onclick = () => copyText("omni-desktop-mcp-install --apply");
+    $("engineSeg").querySelectorAll("button").forEach((b) => {
+      b.onclick = () => {
+        currentEngine = b.dataset.engine;
+        $("engineSeg").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
+        $("engineHint").textContent = I18N[lang].engine_hints[currentEngine] || "";
+      };
+    });
+    $("auditSearch").oninput = renderAudit;
+    $("auditFilter").querySelectorAll("button").forEach((b) => {
+      b.onclick = () => {
+        auditFilter = b.dataset.f;
+        $("auditFilter").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
+        renderAudit();
+      };
+    });
+    $("savePolicyBtn").onclick = async () => {
+      const res = await apiPost("/api/policy", {
+        confirm_text_input: $("polConfirmText").checked,
+        blocked_processes: $("polBlocked").value,
+        allowed_processes: $("polAllowed").value,
+        sensitive_button_keywords: $("polKeywords").value,
+      });
+      if (res.ok) showToast(t("saved"));
+      else showToast(res.error || "Error");
+    };
+    $("resetPolicyBtn").onclick = async () => {
+      const res = await apiPost("/api/policy", { reset: true });
+      if (res.ok) { await loadPolicy(); showToast(t("saved")); }
+    };
+
+    applyI18n();
+    refreshAll();
+  </script>
+</body>
+</html>

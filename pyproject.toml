@@ -67,7 +67,7 @@ include = ["omni_desktop_mcp*"]
 
 [tool.setuptools.package-data]
 # The WinRT OCR worker is a PowerShell script loaded at runtime; without this it is missing from the wheel.
-omni_desktop_mcp = ["backends/*.ps1", "skill/*/SKILL.md"]
+omni_desktop_mcp = ["backends/*.ps1", "skill/*/SKILL.md", "ui/*.html"]
 
 [tool.pytest.ini_options]
 markers = [

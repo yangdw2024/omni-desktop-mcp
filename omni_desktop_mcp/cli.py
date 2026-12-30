@@ -328,6 +328,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_rlist = rec_sub.add_parser("list", parents=[common], help="List saved recording sessions.")
     p_rlist.add_argument("--limit", type=int, default=20)
 
+    # ui
+    p_ui = sub.add_parser("ui", parents=[common], help="Launch the local visual workbench UI.")
+    p_ui.add_argument("--host", default="127.0.0.1")
+    p_ui.add_argument("--port", type=int, default=8780)
+    p_ui.add_argument("--no-open", action="store_true", help="Do not auto-open browser.")
+
     return parser
 
 
@@ -346,6 +352,12 @@ def _dispatch(args: argparse.Namespace, ctrl: OmniDesktopController | None = Non
             "ghost_cursor": health.get("ghost_cursor"),
             "hud_overlay": health.get("hud_overlay"),
         })
+
+    if cmd == "ui":
+        from omni_desktop_mcp.workbench import serve_workbench
+
+        rc = serve_workbench(host=args.host, port=args.port, open_browser=not args.no_open)
+        return rc, _ok_envelope({"ui_stopped": True})
 
     if cmd == "ghost-cursor":
         st = args.state
