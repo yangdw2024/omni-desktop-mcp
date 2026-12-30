@@ -9,6 +9,34 @@ from PIL import Image
 
 from omni_desktop_mcp.models import ActionResult, ElementNode, OcrItem, Rect, WindowInfo
 
+VALID_CAPTURE_ENGINES: tuple[str, ...] = ("auto", "wgc", "printwindow", "screen")
+
+
+def normalize_capture_engine(value: str | None) -> str:
+    """Validate and normalize capture_engine enum value; raises ValueError if invalid."""
+    eng = (value or "auto").strip().lower()
+    if eng not in VALID_CAPTURE_ENGINES:
+        raise ValueError(
+            f"Invalid capture_engine {value!r}; expected one of: {', '.join(VALID_CAPTURE_ENGINES)}"
+        )
+    return eng
+
+
+def backend_supports_capture_engine(backend: Any) -> bool:
+    """Return True if backend.capture_image accepts a capture_engine keyword argument."""
+    import inspect
+
+    fn = getattr(backend, "capture_image", None)
+    if fn is None:
+        return False
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "capture_engine" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
 
 class DesktopBackend(ABC):
     platform_name: str = "unknown"

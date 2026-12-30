@@ -154,6 +154,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_obs.set_defaults(annotate=True)
     p_obs.add_argument("--foreground", dest="background_capture", action="store_false")
     p_obs.set_defaults(background_capture=True)
+    p_obs.add_argument(
+        "--capture-engine",
+        choices=["auto", "wgc", "printwindow", "screen"],
+        default="auto",
+        help="Window capture backend (auto: PrintWindow -> WGC -> screen).",
+    )
     p_obs.add_argument("--region", default=None, help="x,y,width,height")
     p_obs.add_argument("--template-path", default=None)
     p_obs.add_argument("--threshold", type=float, default=0.82)
@@ -437,6 +443,7 @@ def _dispatch(args: argparse.Namespace, ctrl: OmniDesktopController | None = Non
             include_image=args.include_image or bool(args.out_image),
             annotate=args.annotate,
             background_capture=args.background_capture,
+            capture_engine=args.capture_engine,
             region=reg,
             template_path=args.template_path,
             threshold=args.threshold,

@@ -27,6 +27,7 @@ from PIL import Image, ImageDraw
 
 from omni_desktop_mcp.action_events import emit_action_event
 from omni_desktop_mcp.backends import create_backend
+from omni_desktop_mcp.backends.base import backend_supports_capture_engine, normalize_capture_engine
 from omni_desktop_mcp.backends.base import DesktopBackend
 from omni_desktop_mcp.backends.ocr import compute_frame_hash
 from omni_desktop_mcp.backends.vision import draw_som_grid
@@ -250,9 +251,14 @@ def capture_keyframe_image(
     max_width: int = 1600,
     grid: bool = False,
     caption: bool = False,
+    capture_engine: str = "auto",
     base_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Capture a crisp background PrintWindow keyframe PNG without stealing focus."""
+    """Capture a crisp background PrintWindow / WGC keyframe PNG without stealing focus."""
+    try:
+        engine = normalize_capture_engine(capture_engine)
+    except ValueError as exc:
+        return {"ok": False, "error": f"invalid_capture_engine: {exc}"}
     be = backend or create_backend()
     win: WindowInfo | None = None
     if window is not None:
@@ -262,7 +268,10 @@ def capture_keyframe_image(
     else:
         win = be.get_foreground_window()
 
-    img, origin = be.capture_image(window=win, region=None, background_capture=True)
+    if backend_supports_capture_engine(be):
+        img, origin = be.capture_image(window=win, region=None, background_capture=True, capture_engine=engine)
+    else:
+        img, origin = be.capture_image(window=win, region=None, background_capture=True)
     if grid:
         img = draw_som_grid(img, cols=8, rows=6)
     img = resize_for_demo(img, max_width=max_width)

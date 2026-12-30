@@ -21,8 +21,15 @@ import win32gui
 import win32process
 import win32ui
 
-from omni_desktop_mcp.backends.base import DesktopBackend
+from omni_desktop_mcp.backends.base import DesktopBackend, normalize_capture_engine
+from omni_desktop_mcp.backends.dpi import (
+    crop_origin_region,
+    fix_dpi_unaware_crop_box,
+    list_monitors_windows,
+    map_point_to_virtual_abs,
+)
 from omni_desktop_mcp.backends.ocr import OcrManager
+from omni_desktop_mcp.media.capture import capture_window_wgc_once, wgc_available
 from omni_desktop_mcp.models import ActionResult, ElementNode, OcrItem, Rect, WindowInfo
 
 
@@ -346,10 +353,7 @@ def _virtual_desktop_bounds() -> tuple[int, int, int, int]:
 
 
 def _to_abs_coords(x: int, y: int) -> tuple[int, int]:
-    vx, vy, vw, vh = _virtual_desktop_bounds()
-    ax = int(round((x - vx) * 65535 / max(1, vw - 1)))
-    ay = int(round((y - vy) * 65535 / max(1, vh - 1)))
-    return max(0, min(65535, ax)), max(0, min(65535, ay))
+    return map_point_to_virtual_abs(x, y, _virtual_desktop_bounds())
 
 
 def _is_window_cloaked(hwnd: int) -> bool:
@@ -752,14 +756,18 @@ class WindowsDesktopBackend(DesktopBackend):
             cv2_ok = True
         except Exception:
             cv2_ok = False
+        monitors = list_monitors_windows()
+        wgc_ok = wgc_available()
         return {
             "platform": "windows",
             "status": "ready",
             "dpi_awareness": "PerMonitorV2",
             "virtual_screen": {"x": vx, "y": vy, "width": vw, "height": vh},
+            "monitors": [m.to_dict() for m in monitors],
             "foreground_window": fg.to_compact_line() if fg else None,
             "uia_engine": "COM IUIAutomation.FindAllBuildCache (STA) + BFS fallback",
-            "background_capture": "PrintWindow(PW_RENDERFULLCONTENT) + black-frame screen fallback",
+            "background_capture": "PrintWindow(PW_RENDERFULLCONTENT) + WGC single-window fallback + screen fallback",
+            "wgc_single_window": wgc_ok,
             "vision_template_matching": cv2_ok,
             "rich_clipboard": True,
             "ocr_engines": ocr_caps,
@@ -1109,13 +1117,12 @@ class WindowsDesktopBackend(DesktopBackend):
             try:
                 win_dpi = int(_user32.GetDpiForWindow(wt.HWND(hwnd)) or 0)
                 mon_dpi = _get_monitor_dpi_for_window(hwnd)
-                if 0 < win_dpi < mon_dpi:
-                    lw = max(1, int(round(width * win_dpi / mon_dpi)))
-                    lh = max(1, int(round(height * win_dpi / mon_dpi)))
-                    if lw < width - 4 and lh < height - 4:
-                        right_strip = img.crop((lw + 2, 0, width, lh))
-                        if _is_blank_or_black_frame(right_strip):
-                            img = img.crop((0, 0, lw, lh)).resize((width, height), Image.Resampling.LANCZOS)
+                crop_box = fix_dpi_unaware_crop_box((width, height), win_dpi, mon_dpi)
+                if crop_box is not None:
+                    _, _, lw, lh = crop_box
+                    right_strip = img.crop((lw + 2, 0, width, lh))
+                    if _is_blank_or_black_frame(right_strip):
+                        img = img.crop(crop_box).resize((width, height), Image.Resampling.LANCZOS)
             except Exception:
                 pass
 
@@ -1144,37 +1151,70 @@ class WindowsDesktopBackend(DesktopBackend):
             except Exception:
                 pass
 
+    @staticmethod
+    def _capture_window_wgc(hwnd: int, timeout_sec: float = 1.5) -> tuple[Image.Image, Rect] | None:
+        return capture_window_wgc_once(hwnd, timeout_sec=timeout_sec)
+
+    def _apply_region_crop(
+        self,
+        img: Image.Image,
+        origin: Rect,
+        region: Rect | None,
+        note_base: str,
+    ) -> tuple[Image.Image, Rect]:
+        if region is not None:
+            cropped_meta = crop_origin_region((img.width, img.height), origin, region)
+            if cropped_meta is not None:
+                crop_box, cropped_origin = cropped_meta
+                self.last_capture_note = f"{note_base}_crop"
+                return img.crop(crop_box), cropped_origin
+        self.last_capture_note = note_base
+        return img, origin
+
     def capture_image(
         self,
         window: WindowInfo | None = None,
         region: Rect | None = None,
         background_capture: bool = True,
+        capture_engine: str = "auto",
     ) -> tuple[Image.Image, Rect]:
         self.last_capture_note = ""
         vx, vy, vw, vh = _virtual_desktop_bounds()
+        engine = normalize_capture_engine(capture_engine)
 
         if window is not None and window.is_minimized:
             self.last_capture_note = "window_minimized_screen_fallback"
 
-        # Prefer background PrintWindow when targeting a non-minimized window
-        if background_capture and window is not None and not window.is_minimized and window.rect.width > 0 and window.rect.height > 0:
-            pw = self._capture_window_printwindow(window.handle)
-            if pw is not None:
-                pw_img, pw_origin = pw
-                if region is not None:
-                    cx1 = max(0, region.x - pw_origin.x)
-                    cy1 = max(0, region.y - pw_origin.y)
-                    cx2 = min(pw_img.width, region.right - pw_origin.x)
-                    cy2 = min(pw_img.height, region.bottom - pw_origin.y)
-                    if cx2 > cx1 and cy2 > cy1:
-                        cropped = pw_img.crop((cx1, cy1, cx2, cy2))
-                        self.last_capture_note = "printwindow_background_crop"
-                        return cropped, Rect(pw_origin.x + cx1, pw_origin.y + cy1, cx2 - cx1, cy2 - cy1)
-                else:
-                    self.last_capture_note = "printwindow_background"
-                    return pw_img, pw_origin
-            else:
-                self.last_capture_note = "fallback_screen_grab"
+        can_bg_window = (
+            background_capture
+            and engine != "screen"
+            and window is not None
+            and not window.is_minimized
+            and window.rect.width > 0
+            and window.rect.height > 0
+        )
+
+        if can_bg_window and window is not None:
+            # 'auto' prefers zero-overhead PrintWindow first, then occlusion-free WGC single-window.
+            # 'wgc' prefers WGC single-window first, then PrintWindow.
+            # 'printwindow' tries PrintWindow only before screen fallback.
+            order = (
+                ("wgc", "printwindow")
+                if engine == "wgc"
+                else (("printwindow",) if engine == "printwindow" else ("printwindow", "wgc"))
+            )
+            for method in order:
+                if method == "printwindow":
+                    pw = self._capture_window_printwindow(window.handle)
+                    if pw is not None:
+                        return self._apply_region_crop(pw[0], pw[1], region, "printwindow_background")
+                elif method == "wgc":
+                    wgc = self._capture_window_wgc(window.handle)
+                    if wgc is not None:
+                        return self._apply_region_crop(wgc[0], wgc[1], region, "wgc_single_window")
+            self.last_capture_note = "fallback_screen_grab"
+        elif engine == "screen":
+            self.last_capture_note = "screen_grab"
 
         if region is not None:
             bbox = (region.x, region.y, region.right, region.bottom)

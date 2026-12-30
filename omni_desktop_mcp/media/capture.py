@@ -1,7 +1,7 @@
-"""Frame sources for the recorder: Windows Graphics Capture (GPU, 30+ fps) with a PrintWindow fallback.
+"""Frame sources for the recorder and single-window capture: Windows Graphics Capture (WGC) with PrintWindow fallback.
 
 Each source returns (raw_bytes, pix_fmt, width, height, origin) where origin = (x, y, w, h) is the
-captured area in screen pixels, used to map logged action coordinates onto frame pixels.
+captured area in physical virtual-desktop pixels, used to map logged action coordinates onto frame pixels.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import Any, Protocol
 
 from PIL import Image
 
+from omni_desktop_mcp.backends.dpi import STANDARD_DPI, align_capture_origin
 from omni_desktop_mcp.models import Rect, WindowInfo
 
 Origin = tuple[int, int, int, int]
@@ -43,6 +44,54 @@ def _extended_frame_bounds(hwnd: int) -> Origin | None:
     except Exception:
         return None
     return None
+
+
+def _window_rect(hwnd: int) -> Origin | None:
+    """Fallback window rect via GetWindowRect when DWM extended bounds are unavailable."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import win32gui
+
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        if right > left and bottom > top:
+            return int(left), int(top), int(right - left), int(bottom - top)
+    except Exception:
+        return None
+    return None
+
+
+def _window_and_monitor_dpi(hwnd: int) -> tuple[int, int]:
+    """Return (window_dpi, monitor_dpi) for hwnd on Windows, defaulting to (96, 96)."""
+    if sys.platform != "win32":
+        return STANDARD_DPI, STANDARD_DPI
+    win_dpi = STANDARD_DPI
+    mon_dpi = STANDARD_DPI
+    try:
+        from ctypes import wintypes as wt
+
+        wd = int(ctypes.windll.user32.GetDpiForWindow(wt.HWND(hwnd)) or 0)
+        if wd > 0:
+            win_dpi = wd
+        hmon = ctypes.windll.user32.MonitorFromWindow(wt.HWND(hwnd), 2)
+        if hmon:
+            mdx = wt.UINT(0)
+            mdy = wt.UINT(0)
+            res = ctypes.windll.shcore.GetDpiForMonitor(wt.HMONITOR(hmon), 0, ctypes.byref(mdx), ctypes.byref(mdy))
+            if res == 0 and mdx.value > 0:
+                mon_dpi = int(mdx.value)
+    except Exception:
+        pass
+    return win_dpi, mon_dpi
+
+
+def _is_uniform_frame(img: Image.Image) -> bool:
+    """Detect all-black or uniform WGC frames."""
+    try:
+        extrema = img.getextrema()
+        return all(lo == hi for lo, hi in extrema)
+    except Exception:
+        return False
 
 
 class PrintWindowSource:
@@ -147,17 +196,28 @@ class WgcSource:
             return None
         if self.mode == "window":
             h, w = arr.shape[0], arr.shape[1]
-            bounds = _extended_frame_bounds(self.hwnd) or (0, 0, w, h)
-            return arr.tobytes(), "bgra", w, h, bounds
+            win_dpi, mon_dpi = _window_and_monitor_dpi(self.hwnd)
+            origin_rect = align_capture_origin(
+                (w, h),
+                dwm_bounds=_extended_frame_bounds(self.hwnd),
+                window_rect=_window_rect(self.hwnd),
+                win_dpi=win_dpi,
+                mon_dpi=mon_dpi,
+            )
+            return arr.tobytes(), "bgra", w, h, (origin_rect.x, origin_rect.y, origin_rect.width, origin_rect.height)
         mx, my = self._monitor_origin
+        ah, aw = arr.shape[0], arr.shape[1]
         if self._crop:
             x, y, cw, ch = self._crop
-            lx, ly = max(0, x - mx), max(0, y - my)
-            sub = arr[ly : ly + ch, lx : lx + cw]
-            h, w = sub.shape[0], sub.shape[1]
-            return sub.tobytes(), "bgra", w, h, (mx + lx, my + ly, w, h)
-        h, w = arr.shape[0], arr.shape[1]
-        return arr.tobytes(), "bgra", w, h, (mx, my, w, h)
+            lx = max(0, min(aw, x - mx))
+            ly = max(0, min(ah, y - my))
+            rx = max(lx, min(aw, x - mx + cw))
+            ry = max(ly, min(ah, y - my + ch))
+            if rx > lx and ry > ly:
+                sub = arr[ly:ry, lx:rx]
+                h, w = sub.shape[0], sub.shape[1]
+                return sub.tobytes(), "bgra", w, h, (mx + lx, my + ly, w, h)
+        return arr.tobytes(), "bgra", aw, ah, (mx, my, aw, ah)
 
     def stop(self) -> None:
         try:
@@ -189,6 +249,44 @@ def wgc_available() -> bool:
     except Exception:
         return False
     return True
+
+
+def capture_window_wgc_once(
+    hwnd: int,
+    timeout_sec: float = 1.5,
+) -> tuple[Image.Image, Rect] | None:
+    """Capture a single occlusion-free window frame via Windows.Graphics.Capture.
+
+    Returns (rgb_image, aligned_origin_rect) or None if WGC is unavailable, times out,
+    fails, or yields a blank/uniform frame. Always stops the capture session before returning.
+    """
+    if not wgc_available() or not hwnd:
+        return None
+    src: WgcSource | None = None
+    try:
+        src = WgcSource(int(hwnd), mode="window")
+        src.start()
+        deadline = time.monotonic() + max(0.1, float(timeout_sec))
+        while time.monotonic() < deadline:
+            grabbed = src.grab()
+            if grabbed is not None:
+                raw, pix_fmt, w, h, origin = grabbed
+                if w <= 0 or h <= 0:
+                    return None
+                img = to_image(raw, pix_fmt, w, h).copy()
+                if _is_uniform_frame(img):
+                    return None
+                ox, oy, ow, oh = origin
+                return img, Rect(int(ox), int(oy), int(ow), int(oh))
+            if src._closed.is_set():
+                return None
+            time.sleep(0.02)
+        return None
+    except Exception:
+        return None
+    finally:
+        if src is not None:
+            src.stop()
 
 
 def open_source(backend: Any, window: WindowInfo | None, capture: str = "auto") -> tuple[FrameSource, str | None]:

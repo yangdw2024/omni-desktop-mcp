@@ -31,7 +31,11 @@ from omni_desktop_mcp.ghost_cursor import (
 )
 from omni_desktop_mcp.auth import resolve_http_auth_config, wrap_asgi_with_auth
 from omni_desktop_mcp.backends import create_backend
-from omni_desktop_mcp.backends.base import DesktopBackend
+from omni_desktop_mcp.backends.base import (
+    DesktopBackend,
+    backend_supports_capture_engine,
+    normalize_capture_engine,
+)
 from omni_desktop_mcp.backends.clipboard import clipboard_op
 from omni_desktop_mcp.backends.ocr import compute_frame_hash
 from omni_desktop_mcp.backends.vision import (
@@ -181,6 +185,26 @@ class OmniDesktopController:
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
         return b64, canvas.size, round(scale, 4)
 
+    def _capture_image(
+        self,
+        window: WindowInfo | None = None,
+        region: Rect | None = None,
+        background_capture: bool = True,
+        capture_engine: str = "auto",
+    ) -> tuple[Image.Image, Rect]:
+        if backend_supports_capture_engine(self.backend):
+            return self.backend.capture_image(
+                window=window,
+                region=region,
+                background_capture=background_capture,
+                capture_engine=capture_engine,
+            )
+        return self.backend.capture_image(
+            window=window,
+            region=region,
+            background_capture=background_capture,
+        )
+
     def observe(
         self,
         mode: str = "tree",
@@ -192,6 +216,7 @@ class OmniDesktopController:
         include_image: bool = False,
         annotate: bool = True,
         background_capture: bool = True,
+        capture_engine: str = "auto",
         region: dict[str, int] | None = None,
         template_path: str | None = None,
         threshold: float = 0.82,
@@ -202,6 +227,18 @@ class OmniDesktopController:
     ) -> list[types.TextContent | types.ImageContent]:
         t_start = time.perf_counter()
         mode = mode.strip().lower()
+        try:
+            capture_engine = normalize_capture_engine(capture_engine)
+        except ValueError as exc:
+            self.audit.record(
+                tool="desktop_observe",
+                action=mode,
+                ok=False,
+                window=str(window) if window is not None else None,
+                error_code="invalid_capture_engine",
+                duration_ms=(time.perf_counter() - t_start) * 1000,
+            )
+            return [types.TextContent(type="text", text=f"[ERROR(invalid_capture_engine)] {exc}")]
         if mode == "windows":
             wins = [self._assign_ref(w) for w in self.backend.list_windows()]
             lines = [f"=== WINDOWS ({len(wins)} visible, platform={self.backend.platform_name}) ==="]
@@ -257,7 +294,11 @@ class OmniDesktopController:
             if pre_need_capture:
                 cap_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="omni-cap")
                 cap_future = cap_pool.submit(
-                    self.backend.capture_image, window=win, region=reg, background_capture=background_capture
+                    self._capture_image,
+                    window=win,
+                    region=reg,
+                    background_capture=background_capture,
+                    capture_engine=capture_engine,
                 )
             try:
                 elements, truncated, note = self.backend.inspect_ui_tree(win, max_elements=max_elements)
@@ -286,8 +327,11 @@ class OmniDesktopController:
         )
         if need_capture:
             if captured_img is None:
-                captured_img, captured_origin = self.backend.capture_image(
-                    window=win, region=reg, background_capture=background_capture
+                captured_img, captured_origin = self._capture_image(
+                    window=win,
+                    region=reg,
+                    background_capture=background_capture,
+                    capture_engine=capture_engine,
                 )
             cap_note = getattr(self.backend, "last_capture_note", "")
             if cap_note:
@@ -1974,6 +2018,7 @@ class OmniDesktopController:
         observe_after: str = "none",
         settle_ms: int = 250,
         background_capture: bool = True,
+        capture_engine: str = "auto",
         **act_kwargs: Any,
     ) -> list[types.TextContent | types.ImageContent]:
         res = self.act(**act_kwargs)
@@ -2001,6 +2046,7 @@ class OmniDesktopController:
             diff=use_diff,
             ocr_engine=ocr_eng,
             background_capture=background_capture,
+            capture_engine=capture_engine,
         )
         first_text = res.to_text()
         out: list[types.TextContent | types.ImageContent] = []
@@ -2097,7 +2143,7 @@ def build_mcp_server(controller: OmniDesktopController | None = None) -> MCPServ
         description=(
             "Observe desktop state: list windows (mode='windows'), fast COM UIA tree (mode='tree', diff=true), "
             "adaptive RapidOCR/WinRT OCR (mode='ocr'), UIA+OCR (mode='hybrid'), or annotated screenshot (mode='screenshot'). "
-            "Supports background PrintWindow capture, OpenCV multi-scale template_path matching, SoM grid=true overlay, and zoom_scale."
+            "Supports background PrintWindow / WGC single-window capture (capture_engine=auto|wgc|printwindow|screen), OpenCV multi-scale template_path matching, SoM grid=true overlay, and zoom_scale."
         ),
     )
     def desktop_observe(
@@ -2110,6 +2156,7 @@ def build_mcp_server(controller: OmniDesktopController | None = None) -> MCPServ
         include_image: bool = False,
         annotate: bool = True,
         background_capture: bool = True,
+        capture_engine: Literal["auto", "wgc", "printwindow", "screen"] = "auto",
         region: dict[str, int] | None = None,
         template_path: str | None = None,
         threshold: float = 0.82,
@@ -2128,6 +2175,7 @@ def build_mcp_server(controller: OmniDesktopController | None = None) -> MCPServ
             include_image=include_image,
             annotate=annotate,
             background_capture=background_capture,
+            capture_engine=capture_engine,
             region=region,
             template_path=template_path,
             threshold=threshold,
@@ -2218,6 +2266,7 @@ def build_mcp_server(controller: OmniDesktopController | None = None) -> MCPServ
         observe_after: Literal["none", "diff", "tree", "ocr", "hybrid", "screenshot"] = "none",
         settle_ms: int = 250,
         background_capture: bool = True,
+        capture_engine: Literal["auto", "wgc", "printwindow", "screen"] = "auto",
         ocr_engine: Literal["auto", "rapidocr", "winrt"] = "auto",
         macro_name: str | None = None,
         macro_description: str = "",
@@ -2243,6 +2292,7 @@ def build_mcp_server(controller: OmniDesktopController | None = None) -> MCPServ
             observe_after=observe_after,
             settle_ms=settle_ms,
             background_capture=background_capture,
+            capture_engine=capture_engine,
             action=action,
             target=target,
             window=window,
